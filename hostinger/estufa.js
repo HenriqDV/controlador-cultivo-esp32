@@ -1,6 +1,6 @@
 /* Estufa da tela Início (index.php + partials/estufa.php).
-   Lê o estado que o app.js já mantém (relés, leitura, fase, configurações) e só troca atributos
-   data-* da estufa; as animações e imagens ficam no app.css. Carrega depois do app.js. */
+   Mostra o vídeo da câmera (camera_ver.php) e, sobre ele, o estado que o app.js já mantém
+   (relés, leitura, fase, configurações). A aparência fica no app.css. Carrega depois do app.js. */
 (function () {
   const raiz = document.getElementById('estufa');
   if (!raiz) return;
@@ -53,16 +53,31 @@
     if (r) return r.valor === 'ligado';
     try { return !!estadoEDuracaoLuz(modoAtualParaLuz).ligada; } catch (e) { return false; }
   }
-  const onOff = v => (v ? 'on' : 'off');
+  // Próxima troca da luz pelo timer, só quando o relé está de acordo com ele (senão é comando manual).
+  function textoLuz(ligada) {
+    try {
+      const t = estadoEDuracaoLuz(modoAtualParaLuz);
+      if (t.ligada === ligada) return (ligada ? 'apaga ' : 'liga ') + t.proximaHHMM;
+    } catch (e) { /* timer ainda não carregado */ }
+    return ligada ? 'ligada' : 'desligada';
+  }
+  function escreverAparelho(nome, on, texto) {
+    const el = raiz.querySelector('.eg-ap[data-ap="' + nome + '"]');
+    el.classList.toggle('ligado', on);
+    el.querySelector('small').textContent = texto;
+  }
 
   /* ---------- Leituras sobrepostas ---------- */
   function num(v) { const n = Number(v); return v === null || v === undefined || v === '' || !isFinite(n) ? null : n; }
-  function escrever(idValor, idFaixa, valor, texto, faixaTxt, fora) {
-    const v = document.getElementById(idValor), f = document.getElementById(idFaixa);
+  // A faixa ideal só aparece quando o valor está fora dela.
+  function escrever(id, valor, texto, faixaTxt, fora) {
+    const v = document.getElementById(id), f = document.getElementById(id + 'Fx');
     if (!v || !f) return;
+    fora = !!fora && valor !== null;
     v.textContent = valor === null ? '--' : texto;
-    f.textContent = faixaTxt;
-    v.closest('.eg-leitura').classList.toggle('fora', !!fora && valor !== null);
+    f.textContent = 'ideal ' + faixaTxt;
+    f.hidden = !fora;
+    v.closest('.eg-leitura').classList.toggle('fora', fora);
   }
   function atualizarLeituras(est) {
     const l = (typeof ultimaLeitura !== 'undefined' && ultimaLeitura) || {};
@@ -73,52 +88,26 @@
     const sMin = Number(c.solo_ideal_min), sMax = Number(c.solo_ideal_max);
     const fx = (typeof faixaDaFase === 'function') ? faixaDaFase(INDICE_VPD[est.id]) : { min: 0, max: 0 };
     const fora = (v, a, b) => v !== null && isFinite(a) && isFinite(b) && (v < a || v > b);
-    escrever('egTemp', 'egTempFx', t, brN(t, 1) + '°C', tMin + '–' + tMax + ' °C', fora(t, tMin, tMax));
-    escrever('egUmid', 'egUmidFx', u, Math.round(u) + '%', uMin + '–' + uMax + '%', fora(u, uMin, uMax));
-    escrever('egVpd', 'egVpdFx', vpd, brN(vpd, 2), fmtKpa(fx.min) + '–' + fmtKpa(fx.max) + ' kPa', fora(vpd, fx.min, fx.max));
-    escrever('egSolo', 'egSoloFx', solo, Math.round(solo) + '%', sMin + '–' + sMax + '%', fora(solo, sMin, sMax));
+    escrever('egTemp', t, brN(t, 1) + '°C', tMin + '–' + tMax + '°C', fora(t, tMin, tMax));
+    escrever('egUmid', u, Math.round(u) + '%', uMin + '–' + uMax + '%', fora(u, uMin, uMax));
+    escrever('egVpd', vpd, brN(vpd, 2), fmtKpa(fx.min) + '–' + fmtKpa(fx.max), fora(vpd, fx.min, fx.max));
+    escrever('egSolo', solo, Math.round(solo) + '%', sMin + '–' + sMax + '%', fora(solo, sMin, sMax));
   }
 
-  /* ---------- Atualização da cena ---------- */
+  /* ---------- Atualização das leituras e dos aparelhos ---------- */
   function atualizar() {
     const est = estagioAtual();
-    // Sem comunicação com o ESP32 não dá para afirmar o que está ligado: nada gira nem acende, a cena
-    // perde a cor e aparece o aviso "Sem dados". (Antes da primeira resposta do servidor também fica assim.)
+    // Sem comunicação com o ESP32 não dá para afirmar o que está ligado.
     const offline = typeof dispositivoOffline === 'function' && dispositivoOffline();
-    const d = offline
-      ? { luz: false, ventilador: false, entrada: false, saida: false, umidificador: false, aquecedor: false }
-      : {
-        // Firmware 2.14.0: os dois exaustores ligam juntos pelo relé 4 ("Circulacao de Ar").
-        luz: luzLigada(), ventilador: ligado('Ventilador'), entrada: ligado('Circulacao de Ar'), saida: ligado('Circulacao de Ar'),
-        umidificador: ligado('Umidificador'), aquecedor: ligado('Aquecedor'),
-      };
-    raiz.dataset.estagio = est.id;
-    Object.keys(d).forEach(k => { raiz.dataset[k] = onOff(d[k]); });
-    raiz.dataset.offline = offline ? '1' : '0';
-    const aviso = document.getElementById('egSemDados');
-    if (aviso) {
-      aviso.hidden = !offline;
-      if (offline) {
-        let seg = null;
-        try { seg = typeof segundosSemDados === 'function' ? segundosSemDados() : null; } catch (e) { seg = null; }
-        document.getElementById('egSemDadosTxt').textContent = (typeof STATUS !== 'undefined' && STATUS && seg !== null && typeof textoHa === 'function')
-          ? 'Sem dados do ESP32 ' + textoHa(seg) : 'Sem dados do ESP32';
-      }
-    }
-
-    const dia = diaDoEstagio(est);
-    raiz.querySelectorAll('.eg-chip').forEach(chip => {
-      const atual = chip.dataset.estagio === est.id;
-      chip.classList.toggle('atual', atual);
-      if (atual) chip.setAttribute('aria-current', 'true'); else chip.removeAttribute('aria-current');
-      const pequeno = chip.querySelector('small');
-      if (pequeno) pequeno.textContent = atual ? (dia ? 'dia ' + dia : 'atual') : ' ';
+    const luz = !offline && luzLigada();
+    escreverAparelho('luz', luz, offline ? '--' : textoLuz(luz));
+    // Firmware 2.14.0: os dois exaustores ligam juntos pelo relé 4 ("Circulacao de Ar").
+    [['ventilador', 'Ventilador'], ['exaustao', 'Circulacao de Ar'], ['umidificador', 'Umidificador'], ['aquecedor', 'Aquecedor']].forEach(([nome, rele]) => {
+      const on = !offline && ligado(rele);
+      escreverAparelho(nome, on, offline ? '--' : (on ? 'ligad' : 'desligad') + (nome === 'exaustao' ? 'a' : 'o'));
     });
-
-    const txt = v => (v ? 'ligado' : 'desligado');
-    palco.setAttribute('aria-label', 'Estufa na fase ' + ESTAGIOS[est.id].toLowerCase() + (dia ? ', dia ' + dia : '') + '. Luz ' + (d.luz ? 'acesa' : 'apagada') +
-      '. Ventilador ' + txt(d.ventilador) + '. Circulação de ar (exaustores de entrada e saída) ' + txt(d.entrada) +
-      '. Umidificador ' + txt(d.umidificador) + '. Aquecedor ' + txt(d.aquecedor) + '.' + (offline ? ' Sem comunicação com o ESP32: estado dos aparelhos desconhecido.' : ''));
+    const dia = diaDoEstagio(est);
+    palco.setAttribute('aria-label', 'Estufa na fase ' + ESTAGIOS[est.id].toLowerCase() + (dia ? ', dia ' + dia : ''));
     atualizarLeituras(est);
   }
   atualizar();
@@ -131,6 +120,86 @@
   if (window.IntersectionObserver) new IntersectionObserver(es => { naTela = es[es.length - 1].isIntersecting; aplicarPausa(); }, { threshold: 0.01 }).observe(raiz);
   document.addEventListener('visibilitychange', aplicarPausa);
   aplicarPausa();
+
+  /* ---------- Vídeo da câmera ---------- */
+  // Um pedido por vez: o servidor segura a resposta até chegar um quadro novo (até 5 s).
+  const video = document.getElementById('egVideo');
+  const cheia = document.getElementById('egCheia');
+  const cheiaImg = document.getElementById('egCheiaImg');
+  const btnAmpliar = document.getElementById('btnAmpliar');
+  const semImagemTxt = document.getElementById('egSemImagemTxt');
+  const PARADA_MS = 15000;              // quadro mais velho que isso não é "ao vivo"
+  const SEM_INTERACAO_MS = 5 * 60000;   // painel esquecido aberto: a câmera volta a 1 foto a cada 3 s
+  let quadroId = '0', quadroEm = 0;     // número do último quadro e quando foi recebido pelo servidor (relógio do navegador)
+  let urlAtual = null, falhasVideo = 0, ultimaInteracao = Date.now();
+  ['pointerdown', 'keydown', 'wheel', 'touchmove', 'pointermove'].forEach(t =>
+    document.addEventListener(t, () => { ultimaInteracao = Date.now(); }, { passive: true }));
+
+  const pausa = ms => new Promise(r => setTimeout(r, ms));
+  function videoVisivel() { return !document.hidden && (cheia.open || (naTela && raiz.offsetParent !== null)); }
+
+  async function mostrarQuadro(blob) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const teste = new Image();
+      teste.src = url;
+      await teste.decode();   // só troca com a imagem pronta: sem piscar
+    } catch (e) { URL.revokeObjectURL(url); throw e; }
+    video.src = url;
+    if (cheia.open) cheiaImg.src = url;
+    if (urlAtual) URL.revokeObjectURL(urlAtual);
+    urlAtual = url;
+    video.hidden = false;
+    btnAmpliar.hidden = false;
+    document.getElementById('egSemImagem').hidden = true;
+  }
+  async function buscarQuadro() {
+    const vivo = Date.now() - ultimaInteracao < SEM_INTERACAO_MS ? '&vivo=1' : '';
+    const abortar = new AbortController();
+    const limite = setTimeout(() => abortar.abort(), 15000);
+    try {
+      const r = await fetch('camera_ver.php?desde=' + quadroId + vivo, { cache: 'no-store', signal: abortar.signal });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const id = r.headers.get('X-Quadro');
+      if (r.status === 200) {
+        const blob = await r.blob();
+        await mostrarQuadro(blob);
+        quadroId = id || '0';
+      }
+      if (id) quadroEm = Date.now() - Number(r.headers.get('X-Idade-Ms') || 0);
+      return r.status === 200;
+    } finally { clearTimeout(limite); }
+  }
+  function atualizarSeloCamera() {
+    const idade = quadroEm ? Date.now() - quadroEm : null;
+    const estado = !urlAtual ? 'aguardando' : idade < PARADA_MS ? 'ao-vivo' : 'parada';
+    raiz.dataset.camera = estado;
+    const selo = document.getElementById('seloCamera');
+    selo.classList.toggle('off', estado === 'parada');
+    selo.querySelector('span').textContent = estado === 'ao-vivo' ? 'Ao vivo'
+      : estado === 'parada' ? 'Câmera parada há ' + textoHa(Math.round(idade / 1000)) : 'Sem imagem';
+  }
+  (async function rodarVideo() {
+    for (;;) {
+      if (!videoVisivel()) { await pausa(300); continue; }
+      let novo = false;
+      try {
+        novo = await buscarQuadro();
+        falhasVideo = 0;
+        if (!urlAtual) semImagemTxt.textContent = 'A câmera ainda não enviou nenhuma imagem.';
+      } catch (e) {
+        falhasVideo++;
+        if (!urlAtual) semImagemTxt.textContent = 'Não foi possível carregar a câmera. Tentando de novo…';
+      }
+      atualizarSeloCamera();
+      const parada = !quadroEm || Date.now() - quadroEm > PARADA_MS;
+      await pausa(falhasVideo ? Math.min(15000, 1500 * falhasVideo) : novo ? 50 : parada ? 3000 : 100);
+    }
+  })();
+  setInterval(atualizarSeloCamera, 1000);
+
+  btnAmpliar.addEventListener('click', () => { cheiaImg.src = urlAtual; cheia.showModal(); });
+  document.getElementById('btnFecharCheia').addEventListener('click', () => cheia.close());
 
   /* ---------- Sininho e popup de pontos de atenção ---------- */
   window.atualizarEstufa = function () { try { atualizar(); } catch (e) { console.warn('estufa:', e); } };

@@ -5,7 +5,7 @@
 const sidebar = document.getElementById('sidebar');
 const overlay = document.getElementById('sidebarOverlay');
 const btnHamburger = document.getElementById('btnHamburger');
-const ABAS_VALIDAS = ['inicio', 'calendario', 'relogio', 'fotoperiodo', 'comandos', 'caixa', 'historico', 'dispositivo', 'configuracoes'];
+const ABAS_VALIDAS = ['inicio', 'calendario', 'relogio', 'fotoperiodo', 'comandos', 'caixa', 'historico', 'fotos', 'dispositivo', 'configuracoes'];
 
 function abrirSidebar() { sidebar.classList.add('aberta'); overlay.classList.add('visivel'); document.body.classList.add('menu-aberto'); }
 function fecharSidebar() { sidebar.classList.remove('aberta'); overlay.classList.remove('visivel'); document.body.classList.remove('menu-aberto'); }
@@ -31,6 +31,7 @@ function mudarAba(aba) {
   }
   if (aba === 'inicio') { setTimeout(() => { Object.values(h6Graficos).forEach(g => g.resize()); }, 0); }
   if (aba === 'calendario' && typeof manejoAbrirAba === 'function') manejoAbrirAba();
+  if (aba === 'fotos' && typeof fotosAbrirAba === 'function') fotosAbrirAba();
   if (aba === 'relogio') renderizarRoda();
   if (aba === 'fotoperiodo') renderizarFotoperiodo();
   if (aba === 'caixa') { renderizarCaixa(); setTimeout(() => { if (graficoCaixa) graficoCaixa.resize(); }, 0); }
@@ -3982,7 +3983,7 @@ function renderizarStatus() {
   const selo = document.getElementById('seloConexao');
   selo.classList.toggle('off', off);
   selo.querySelector('span').textContent = seg === null ? 'Offline · sem leituras ainda'
-    : off ? 'Offline · sem dados há ' + textoHa(seg)
+    : off ? 'ESP32 sem dados há ' + textoHa(seg)
     : aoVivoRecente() ? 'Online · ao vivo · há ' + textoHa(seg) : 'Online · leitura há ' + textoHa(seg);
 
   const aba = document.getElementById('aba-inicio');

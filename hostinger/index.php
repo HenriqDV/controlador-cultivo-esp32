@@ -471,6 +471,27 @@ $ehAdmin = auth_eh_admin();
       <details class="ajuda"><summary><svg data-lucide="info"></svg>Como o timer funciona<svg data-lucide="chevron-down" class="ajuda-seta"></svg></summary><div><ul><li>O hor&aacute;rio salvo vai para a fila e o ESP32 aplica em segundos.</li><li>Fica gravado no rel&oacute;gio do ESP32, mesmo sem energia ou internet.</li><li>Luz em modo manual: o timer volta a valer em <span id="notaManualMin">30 min</span> (ajuste em <a href="#configuracoes" data-ir-aba="configuracoes">Configura&ccedil;&otilde;es</a>).</li><li>Na troca de fase, a contagem de dias do ciclo recome&ccedil;a.</li></ul></div></details>
     </div>
 
+    <!-- ===================== ABA: FOTOS DA CÂMERA (cartão microSD) ===================== -->
+    <div class="aba" id="aba-fotos">
+      <h1 class="titulo-aba">Fotos da c&acirc;mera</h1>
+      <p class="ft-sub">Fotos gravadas no cart&atilde;o microSD da c&acirc;mera.</p>
+      <div class="ft-topo">
+        <label class="ft-dia" for="ftDia">Dia<select id="ftDia" disabled></select></label>
+        <button type="button" class="btn btn-sec" id="ftAtualizar">Atualizar</button>
+      </div>
+      <div class="ft-horas" id="ftHoras" role="group" aria-label="Hora da foto"></div>
+      <p class="ft-aviso" id="ftAviso" role="status" hidden></p>
+      <figure class="ft-quadro" id="ftQuadro" hidden>
+        <div class="ft-foto"><img id="ftImg" alt="" hidden></div>
+        <figcaption>
+          <button type="button" class="btn" id="ftAnterior" aria-label="Foto anterior">&larr;</button>
+          <span id="ftLegenda"></span>
+          <button type="button" class="btn" id="ftProxima" aria-label="Pr&oacute;xima foto">&rarr;</button>
+        </figcaption>
+        <a class="btn" id="ftBaixar" href="#" hidden>Baixar foto</a>
+      </figure>
+    </div>
+
     <!-- ===================== ABA: DISPOSITIVO ===================== -->
     <div class="aba" id="aba-dispositivo">
       <h1 class="titulo-aba sem-sub">Dispositivo</h1>
@@ -767,6 +788,7 @@ $ehAdmin = auth_eh_admin();
 
 <script src="app.js?v=<?= (int) @filemtime(__DIR__ . '/app.js') ?>"></script>
 <script src="estufa.js?v=<?= (int) @filemtime(__DIR__ . '/estufa.js') ?>"></script>
+<script src="fotos.js?v=<?= (int) @filemtime(__DIR__ . '/fotos.js') ?>"></script>
 <script src="manejo.js?v=<?= (int) @filemtime(__DIR__ . '/manejo.js') ?>"></script>
 </body>
 </html>

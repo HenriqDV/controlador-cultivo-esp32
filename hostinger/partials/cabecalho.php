@@ -14,6 +14,7 @@
       <button type="button" class="nav-item" data-aba="comandos"><svg data-lucide="sliders-horizontal"></svg>Comandos</button>
       <button type="button" class="nav-item" data-aba="caixa"><svg data-lucide="glass-water"></svg>Caixa d&apos;&aacute;gua</button>
       <button type="button" class="nav-item" data-aba="historico"><svg data-lucide="history"></svg>Hist&oacute;rico</button>
+      <button type="button" class="nav-item" data-aba="fotos"><svg data-lucide="images"></svg>Fotos da c&acirc;mera</button>
       <div class="nav-secao">Sistema</div>
       <button type="button" class="nav-item" data-aba="dispositivo"><svg data-lucide="cpu"></svg>Dispositivo</button>
       <button type="button" class="nav-item" data-aba="configuracoes"><svg data-lucide="settings"></svg>Configura&ccedil;&otilde;es</button>

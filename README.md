@@ -2,11 +2,20 @@
 
 # 🌿 Smart Demetra — automação de cultivo indoor (ESP32-S3)
 
-Controla a **luz**, a **ventilação**, a **umidificação**, o **aquecimento**, a **irrigação** e a **trava da porta** de uma estufa. Mede **temperatura, umidade, solo, VPD e o nível da caixa d'água**, avisa pelo **Telegram** quando algo sai da faixa e mostra tudo num **painel web** que funciona no computador e no celular.
+Controla a **luz**, a **ventilação**, a **umidificação**, o **aquecimento**, a **irrigação** e a **trava da porta** de uma estufa. Mede **temperatura, umidade, solo, VPD e o nível da caixa d'água**, avisa pelo **Telegram** quando algo sai da faixa e mostra tudo, com **vídeo ao vivo** de dentro da estufa, num **painel web** que funciona no computador e no celular.
 
 ![Painel do Smart Demetra no computador e no celular](docs/img/capa.png)
 
-> **Versão atual:** painel v2 · firmware **v2.16.0** · banco com migrações automáticas até a `015`.
+> **Versão 10.1** · firmware do controlador **v2.16.0** · firmware da câmera **v1.3.4** · banco com migrações automáticas até a `015`.
+
+## Novidades da versão 10.1
+
+- 📷 **Vídeo da estufa no Início.** A cena desenhada deu lugar à imagem real de uma câmera ESP32-S3, vista de qualquer lugar.
+- 🧹 **Início mais limpo.** Leituras e aparelhos ficam num painel compacto abaixo do vídeo, sem cobrir a imagem. A faixa ideal só aparece quando o valor sai dela.
+- 🖼️ **Página Fotos da câmera.** Mostra e baixa as fotos em 5 MP gravadas no cartão microSD, sem tirar o cartão da câmera.
+- 🌙 **Visão noturna.** O firmware da câmera controla o filtro IR-cut da lente e passa para preto e branco no escuro (ainda não testado com o filtro ligado).
+
+Para atualizar a partir da versão 10, veja [Atualizando de uma versão anterior](#1-servidor-hostinger). Não há migração de banco nem mudança no firmware do controlador.
 
 ---
 
@@ -14,9 +23,10 @@ Controla a **luz**, a **ventilação**, a **umidificação**, o **aquecimento**,
 
 - 💡 **Luz automática por fase** — Vegetação 18/6 h ou floração 12/12 h. Você escolhe só a hora em que a luz acende, e o ESP32 confirma o horário em uso.
 - 🌱 **Ciclo de cultivo** — Conta o dia do ciclo e troca de fase na hora ou numa data programada. No **Calendário de manejo** você também marca a data de início e fim de cada fase (germinação, muda, vegetação e floração).
-- 🏡 **Estufa animada no Início** — Uma cena que mostra a luz, os ventiladores, o aquecedor e o umidificador conforme o estado **real** dos relés.
+- 📷 **Vídeo da estufa** — Imagem ao vivo da câmera na página Início, com o estado **real** da luz, do ventilador, da exaustão, do umidificador e do aquecedor ([detalhes](#câmera-da-estufa)).
+- 🖼️ **Fotos no cartão** — Uma foto em 5 MP a cada 30 minutos, que você vê e baixa pelo painel.
 - 📅 **Calendário de manejo** — Registre e agende aplicações (óleo de neem, chá de húmus etc.), com repetição a cada N dias e lembrete no Telegram.
-- 🌡️ **Monitoramento** — Temperatura e umidade dentro e fora da estufa, umidade do solo (sensor capacitivo) e VPD avaliado pela fase ativa, gravados a cada minuto.
+- 🌡️ **Monitoramento** — Temperatura e umidade dentro e fora da estufa, umidade do solo (sensor capacitivo) e VPD avaliado pela fase ativa, gravados a cada 20 segundos.
 - 🪣 **Caixa d'água** — Nível medido por um sensor ultrassônico à prova d'água RCWL-1655 acima da tampa, em litros e percentual dos 70 L, com aba própria no painel, aviso de nível baixo e **proteção da bomba**: abaixo de 10% a irrigação é desligada e bloqueada.
 - 🔔 **Avisos no Telegram** — Leitura fora da faixa, caixa d'água baixa, dispositivo offline, timer não confirmado, resumo diário e lembrete de manejo às 08:00.
 - 🌀 **8 relés** — Luz, irrigação (relé 1), ventilador, umidificador (relé 3), circulação de ar (relé 4: exaustores de entrada e de saída juntos), aquecedor, trava da porta e entrada de água da caixa (relé 7). O ESP32 informa o estado de todos ao ligar.
@@ -33,27 +43,30 @@ Controla a **luz**, a **ventilação**, a **umidificação**, o **aquecimento**,
 
 ## Como funciona
 
-![Arquitetura: navegador, Hostinger e ESP32](docs/img/arquitetura.png)
+![Arquitetura: navegador, Hostinger, controlador e câmera](docs/img/arquitetura.png)
 
 1. O **ESP32** lê os sensores e envia uma leitura a cada 20 segundos para o servidor na **Hostinger**, identificado pelo seu **token do hardware**. Essa é a leitura que fica no histórico.
 2. A cada **5 segundos** o ESP32 também manda o **estado atual** (leituras, fase, luz e relés). O servidor guarda só o último, e o painel mostra ao vivo.
 3. No **painel**, cada ação grava um comando numa **fila** no banco de dados.
 4. O ESP32 consulta essa fila a cada **4 segundos**, aplica o comando e confirma de volta, e o painel mostra se a confirmação chegou.
 5. Um **cron** roda no servidor a cada minuto. Ele faz as trocas de fase programadas e envia os avisos do Telegram.
+6. A **câmera** é uma placa separada. Ela envia as imagens ao servidor, que guarda só a última, e o painel mostra em sequência.
 
-O ESP32 só faz conexões de saída, então não é preciso abrir portas no roteador e o painel funciona de qualquer lugar. Toda a rede roda numa tarefa própria no **núcleo 0** do ESP32-S3, com a conexão HTTPS reaproveitada entre as requisições. O `loop()` (sensores, relés, OLED, botões e clima por VPD) fica no núcleo 1 e nunca espera o servidor.
+O controlador e a câmera só fazem conexões de saída, então não é preciso abrir portas no roteador e o painel funciona de qualquer lugar. No controlador, toda a rede roda numa tarefa própria no **núcleo 0** do ESP32-S3, com a conexão HTTPS reaproveitada entre as requisições. O `loop()` (sensores, relés, OLED, botões e clima por VPD) fica no núcleo 1 e nunca espera o servidor.
 
 ---
 
 ## O painel
 
 ### Início
-A página abre com a **estufa animada**: a luz acesa com seu cone, os ventiladores girando e o **aquecedor** e o **umidificador** desenhados na cena. Tudo reflete o **estado real dos relés** informado pelo ESP32, e a animação pausa quando a aba fica escondida. Se o ESP32 parar de enviar, a cena fica apagada com o aviso **"sem dados"**.
+A página abre com o **vídeo da câmera** de dentro da estufa, inteiro e sem desenhos por cima.
 
-- **Selos:** Online/Offline com o tempo da última leitura, fase com o **dia do ciclo** e há quanto tempo a luz está acesa (com a hora de apagar).
-- **Sino:** mostra o que precisa de atenção (manejo pendente ou atrasado) num popup centralizado; ao tocar, abre o Calendário.
-- **Rodapé da cena:** temperatura, umidade, VPD e solo com a faixa ideal, e os quatro botões de fase, com a fase de hoje destacada.
-- **No computador (a partir de 1280 px):** a cena fica fixa à esquerda e os cards à direita: ambiente interno (6 h, 3 h ou 1 h), externo, solo, caixa d'água (litros, percentual e autonomia), luz acesa × apagada e tempo ligado de cada equipamento. No celular, os cards vêm abaixo da cena.
+- **Selos:** **Ao vivo** e a fase com o dia (ex.: Germinação · dia 20). Se a câmera ou o controlador parar de enviar, um selo vermelho diz há quanto tempo.
+- **Sino:** mostra os pontos de atenção num popup centralizado.
+- **Ampliar:** o botão no canto do vídeo abre a imagem em tela cheia.
+- **Leituras:** temperatura, umidade, VPD e solo. Fora da faixa, o valor fica amarelo e a faixa ideal aparece embaixo.
+- **Aparelhos:** luz (com a hora de ligar ou apagar), ventilador, exaustão, umidificador e aquecedor. Colorido é ligado, apagado é desligado, e o estado também aparece escrito.
+- **No computador (a partir de 1280 px):** o vídeo fica fixo à esquerda e os cards à direita: ambiente interno (6 h, 3 h ou 1 h), externo, solo, caixa d'água (litros, percentual e autonomia), luz acesa × apagada e tempo ligado de cada equipamento. No celular, os cards vêm abaixo do vídeo.
 
 A fase de hoje vem do **Calendário de manejo** (a fase cujo período contém hoje). Sem fase no calendário, vale o modo do ESP32. Se o ESP32 já estiver em floração, ela prevalece sobre uma fase anterior do calendário.
 
@@ -61,13 +74,22 @@ Se o sensor de solo (capacitivo) ou o da caixa d'água não responder três veze
 
 ![Página Início](docs/img/painel-inicio.png)
 
+*Telas reais do painel com dados de exemplo. A imagem da câmera é uma ilustração.*
+
+### Fotos da câmera
+Mostra as fotos que a câmera grava no cartão microSD. Escolha o dia e a hora; as setas passam para a anterior ou a próxima, e **Baixar foto** salva o arquivo original. O botão **Atualizar** lê o cartão de novo.
+
+A foto vem do cartão na hora do pedido, então a primeira abertura leva alguns segundos. Depois ela fica guardada no servidor (as 100 últimas) e abre na hora, mesmo com a câmera desligada. A página só lê: não apaga nada e não mostra outros arquivos do cartão.
+
+![Página Fotos da câmera](docs/img/painel-fotos.png)
+
 ### Calendário de manejo
 Calendário mensal para registrar o que foi aplicado em cada dia e agendar as próximas aplicações.
 
 - **Produtos:** vem com 10 produtos (óleo de neem, chá de húmus etc.) e você cadastra outros. Cada registro aceita observação e vários produtos.
 - **Feito ou agendado:** um registro futuro fica como **agendado**; no dia, é só dar o check. Pendências passadas aparecem como **atrasadas**.
 - **Repetição:** escolha repetir a cada 3, 7 ou 14 dias (ou outro número). Ao dar o check, a próxima aplicação é criada sozinha; desfazer o check apaga a próxima pendente.
-- **Fases do cultivo:** informe início e fim de cada fase. O calendário pinta os dias de cada fase e a estufa do Início mostra a fase de hoje. Deixe o fim em branco enquanto a fase estiver em andamento.
+- **Fases do cultivo:** informe início e fim de cada fase. O calendário pinta os dias de cada fase e o Início mostra a fase de hoje. Deixe o fim em branco enquanto a fase estiver em andamento.
 - **Lembrete:** às 08:00 o Telegram avisa o que está pendente ou atrasado (interruptor próprio em Configurações → Notificações).
 
 ![Página Calendário de manejo](docs/img/painel-calendario.png)
@@ -168,7 +190,7 @@ Para conectar: crie um bot no **@BotFather** e coloque o token no `config.php`. 
 
 ## Hardware
 
-![Ligação do hardware no ESP32-S3](docs/img/hardware.png)
+![Ligação do hardware do controlador e da câmera](docs/img/hardware.png)
 
 **Calibre no seu hardware** (em `src/main.cpp`):
 
@@ -187,6 +209,36 @@ Para conectar: crie um bot no **@BotFather** e coloque o token no `config.php`. 
 - **Caixa d'água — RCWL-1655 (à prova d'água):** no modo padrão (GPIO, sem resistor de modo) funciona como o HC-SR04. VCC em **3,3 V**, GND, TRIG no **GPIO12** e ECHO no **GPIO13** **direto, sem divisor** (o ECHO sai na tensão de VCC; se alimentar em 5 V, use o divisor ECHO → 1 kΩ → GPIO13 → 2 kΩ → GND). Mede a cada 10 s (mediana de 5 medições espaçadas de 100 ms, com compensação de temperatura).
   - **Zona cega de ~20 cm:** o sensor fica no topo de um **suporte em pirâmide acima da borda**, com as paredes abrindo para baixo (assim o som que bate nelas não volta para o sensor) e a base apoiada numa abertura do mesmo tamanho. Com a caixa vazia o sensor mede 52,5 cm; cheia (70 L = 32,9 cm de água), ~19,6 cm. Evite suportes em tubo ou pote estreito: as paredes devolvem eco e o sensor mede errado. Se mudar o suporte, esvazie a caixa e coloque o novo "sensor mede" em `AGUA_SENSOR_ATE_FUNDO_CM`.
   - Se o sensor ficar perto demais da água, o monitor serial avisa "agua na zona cega" e o painel mostra sem leitura. **Proteção da bomba:** com a caixa abaixo de 10%, o ESP32 desliga a irrigação e recusa ligá-la (pelo painel ou pelo OLED) até reabastecer.
+
+**Câmera (placa separada):**
+
+| Peça | Ligação no ESP32-S3 CAM |
+|---|---|
+| Sensor de luz (LDR) | 3V3 → LDR → **GPIO 1**, com resistor de **10 kΩ** do GPIO 1 ao GND |
+| Filtro IR-cut da lente (2 fios) | Por uma ponte H **DRV8833**: **GPIO 41** → IN1, **GPIO 42** → IN2, 3V3 → EEP, 5 V → VCC, GND → GND; OUT1 e OUT2 nos fios da lente. Nunca direto nos pinos |
+| Cartão microSD (FAT32) | Conector da placa (GPIO 38, 39 e 40). Use um cartão só para a câmera |
+| Iluminador infravermelho 940 nm | Fonte própria de 12 V. Não liga no ESP32: acende sozinho no escuro |
+
+O LDR é obrigatório: sem ele, a câmera acha que é sempre noite e a imagem fica em preto e branco.
+
+---
+
+## Câmera da estufa
+
+Placa **ESP32-S3 CAM N16R8** com sensor **OV5640**, num projeto PlatformIO próprio na pasta [`esp32cam/`](esp32cam/README.md). O controlador funciona normalmente sem ela.
+
+| Função | Como funciona |
+|---|---|
+| **Vídeo** | Fotos de 1024 × 768 em sequência, até 4 por segundo com alguém na página Início e uma a cada 3 s sem ninguém. O ritmo real depende do Wi-Fi |
+| **Economia** | Após 5 min sem mexer na página, volta ao ritmo lento. Com a página escondida, o painel para de buscar imagens |
+| **Cartão microSD** | Uma foto em 5 MP a cada 30 min, em `/AAAA-MM-DD/HHMM.jpg` |
+| **Espaço no cartão** | Com menos de 300 MB livres, apaga as fotos do dia mais antigo. Só mexe nos arquivos que a câmera criou |
+| **Fotos pelo painel** | O painel deixa um pedido, e a câmera o recebe na resposta do envio seguinte, lê o cartão e devolve |
+| **Visão noturna** | Um sensor de luz (LDR) move o filtro IR-cut e deixa a imagem em preto e branco no escuro |
+
+- **Consumo de dados:** assistir com o ritmo rápido pode passar de 1 GB por hora.
+- **Posição da imagem:** a câmera fica montada de lado, e o painel gira a imagem 90° no sentido horário (`.eg-video`, `.eg-cheia img` e `.ft-foto img` no `app.css`). Os arquivos do cartão não são girados.
+- **Acesso:** as imagens ficam em `hostinger/camera_dados/`, criada sozinha, protegida por `.htaccess` e com nomes que dependem da `API_KEY`. Só saem com login.
 
 ---
 
@@ -261,9 +313,9 @@ O relé 7 (**Entrada de Água**, pino 35) comanda a válvula ou bomba que enche 
 
 Funciona só com a Hostinger, sem nenhuma configuração extra:
 
-- **Estado a cada 5 s:** o ESP32 manda as leituras, a fase, o modo da luz e os relés para o `estado_atual.php`. O servidor guarda **só o último** (tabela `estado_atual`, uma linha), então o banco não cresce. O histórico continua com uma leitura por minuto.
-- **Painel a cada 5 s:** a atualização automática chama o `ao_vivo.php`, que devolve o status, o estado atual e os ids do que mudou. O painel só busca leituras novas ou eventos quando há algo novo. Uma mudança no ESP32 aparece no painel em até ~10 s (5 s em média), e o selo do Início mostra **Online · ao vivo**.
-- **Offline rápido:** se o ESP32 parar de mandar o estado e o banco ficar 90 s sem leitura, o painel mostra **Offline** sem esperar o tempo de "Dispositivo sem dados".
+- **Estado a cada 5 s:** o ESP32 manda as leituras, a fase, o modo da luz e os relés para o `estado_atual.php`. O servidor guarda **só o último** (tabela `estado_atual`, uma linha), então o banco não cresce. O histórico continua com uma leitura a cada 20 s.
+- **Painel a cada 5 s:** a atualização automática chama o `ao_vivo.php`, que devolve o status, o estado atual e os ids do que mudou. O painel só busca leituras novas ou eventos quando há algo novo. Uma mudança no ESP32 aparece no painel em até ~10 s (5 s em média), sem recarregar a página.
+- **Offline rápido:** se o ESP32 parar de mandar o estado e o banco ficar 90 s sem leitura, o painel mostra **ESP32 sem dados** sem esperar o tempo de "Dispositivo sem dados".
 - **Leve para o ESP32:** o envio usa a mesma conexão HTTPS, que fica aberta, numa tarefa no núcleo 0. Sensores, relés, OLED e clima por VPD não esperam a rede.
 
 **Recuperação automática da conexão:** o Wi-Fi pode continuar conectado sem os dados chegarem ao servidor (roteador sem internet, DNS, comunicação travada). Por isso, o ESP32 vigia a última resposta do servidor:
@@ -293,7 +345,7 @@ Na atualização da versão anterior, a migração `009` cria a tabela e passa a
 5. Entre com o administrador. Para liberar o cadastro de outras pessoas, gere um código de convite em **Configurações → Usuários**.
 6. (Opcional) Para os avisos no Telegram, acrescente `const TELEGRAM_BOT_TOKEN = '...';` no `config.php` e conecte o chat em **Configurações → Notificações**.
 
-**Atualizando de uma versão anterior:** envie os arquivos novos e abra o painel uma vez. As migrações de `sql/migracoes/` são aplicadas sozinhas. Cada uma tem um `.down.sql` para desfazer pelo phpMyAdmin.
+**Atualizando de uma versão anterior:** guarde uma cópia do site, envie a pasta `hostinger/` inteira (sem trocar o seu `config.php`) e abra o painel uma vez. As migrações de `sql/migracoes/` são aplicadas sozinhas. Cada uma tem um `.down.sql` para desfazer pelo phpMyAdmin.
 
 ### 2. Firmware (ESP32-S3)
 1. Copie `src/secrets.example.h` para `src/secrets.h`. Preencha o endereço do site e a mesma `API_KEY` do `config.php`. O Wi-Fi é opcional.
@@ -303,15 +355,19 @@ Na atualização da versão anterior, a migração `009` cria a tabela e passa a
    2. Conecte o celular à rede **SmartDemetra-Setup** e abra **192.168.4.1**.
    3. Escolha a sua rede, confira o endereço do painel e cole o código.
    
-   O ESP32 recebe um token próprio (`sd_hw_…`), e a partir daí a `API_KEY` deixa de ser aceita. Sem Wi-Fi no `secrets.h`, o portal abre sozinho. Com Wi-Fi, segure o botão do OLED por 3 s ao ligar.
+   O ESP32 recebe um token próprio (`sd_hw_…`), e a partir daí a `API_KEY` deixa de ser aceita do controlador (a câmera continua usando). Sem Wi-Fi no `secrets.h`, o portal abre sozinho. Com Wi-Fi, segure o botão do OLED por 3 s ao ligar.
 
 O firmware antigo continua funcionando com o painel novo, usando a `API_KEY`, até ser atualizado.
 
 ### Simulação (opcional)
 Com `WOKWI_SIMULATION 1` e o SSID `Wokwi-GUEST` no `secrets.h`, o projeto roda no simulador [Wokwi](https://wokwi.com) pela extensão do VS Code. Os arquivos `diagram.json` e `wokwi.toml` já estão incluídos. No simulador, o portal Wi-Fi não abre.
 
-### 3. Conferir
-O roteiro em [`docs/verificacao-manual.md`](docs/verificacao-manual.md) diz, página por página, o que abrir, o que clicar e o que deve aparecer.
+### 3. Câmera (opcional)
+1. Copie `esp32cam/include/secrets.example.h` para `esp32cam/include/secrets.h`. Preencha o Wi-Fi, o endereço do site e a mesma `API_KEY` do `config.php`.
+2. Dentro de `esp32cam/`, rode `pio run -t upload` e abra o monitor serial (115200).
+3. Confira se aparecem `PSRAM: ... (ok)` e `foto enviada ao site`. O selo **Ao vivo** surge na página Início.
+
+A câmera continua usando a `API_KEY` mesmo depois de o controlador receber o token dele. As mensagens de erro mais comuns estão em [`esp32cam/README.md`](esp32cam/README.md).
 
 ---
 
@@ -322,12 +378,24 @@ O roteiro em [`docs/verificacao-manual.md`](docs/verificacao-manual.md) diz, pá
 
 ```
 ├── src/
-│   ├── main.cpp                 # firmware (v2.11.0)
+│   ├── main.cpp                 # firmware do controlador (v2.16.0)
 │   └── secrets.example.h        # modelo de credenciais (copie para secrets.h)
+├── esp32cam/                    # câmera (ESP32-S3 CAM), projeto PlatformIO separado
+│   ├── src/main.cpp             # firmware da câmera (v1.3.4)
+│   ├── include/secrets.example.h # modelo de credenciais da câmera
+│   ├── platformio.ini
+│   └── README.md                # instalação, ligações e solução de problemas
 ├── hostinger/                   # painel + API (vai para o public_html)
 │   ├── index.php                # painel (todas as páginas)
-│   ├── partials/                # cabeçalho, rodapé e a cena da estufa (estufa.php)
-│   ├── estufa.js                # animação e estados da estufa do Início
+│   ├── partials/                # cabeçalho, rodapé e o vídeo da estufa (estufa.php)
+│   ├── estufa.js                # vídeo, leituras e aparelhos do Início
+│   ├── camera_enviar.php        # a câmera envia cada quadro
+│   ├── camera_ver.php           # o painel busca o quadro mais recente
+│   ├── camera_comum.php         # funções da câmera (quadro, ritmo e chave)
+│   ├── fotos.js                 # página Fotos da câmera
+│   ├── cartao.php               # o painel pede listas e fotos do cartão
+│   ├── cartao_enviar.php        # a câmera devolve o que foi pedido
+│   ├── cartao_comum.php         # fila de pedidos e cópias das fotos
 │   ├── manejo.php / manejo.js   # Calendário de manejo: produtos, registros, repetição e fases
 │   ├── img/                     # símbolo da marca (logo.png), ícones do app e favicons
 │   ├── fonts/                   # Demetra Display (só o nome Smart Demetra)
@@ -353,9 +421,7 @@ O roteiro em [`docs/verificacao-manual.md`](docs/verificacao-manual.md) diz, pá
 │   └── sql/
 │       ├── schema.sql           # instalação nova
 │       └── migracoes/           # 002 a 015 (.up.sql automático, .down.sql manual)
-├── docs/
-│   ├── img/                     # imagens deste README e ícone
-│   └── verificacao-manual.md    # roteiro de testes por página
+├── docs/img/                    # imagens deste README e ícone
 ├── platformio.ini
 └── diagram.json, wokwi.toml     # simulação Wokwi
 ```
@@ -373,6 +439,8 @@ O roteiro em [`docs/verificacao-manual.md`](docs/verificacao-manual.md) diz, pá
 | `dispositivo.php` | Sessão (alterações só para admin) | Token do hardware, vinculação e atividade recente |
 | `dados.php`, `comandos.php` | Sessão | Leituras para os gráficos e eventos (`dados.php?periodo=24h&desde=<id>` devolve só as leituras novas) |
 | `registrar_leitura.php`, `registrar_comando.php`, `comandos_pendentes.php`, `estado_atual.php` | `X-API-Key` (token `sd_hw_` ou `API_KEY`) | Leituras, eventos, fila e estado atual do ESP32 |
+| `camera_ver.php`, `cartao.php` | Sessão | Vídeo (espera até 5 s por um quadro novo) e fotos do cartão (`?pedido=dias`, `dia:AAAA-MM-DD` ou `foto:AAAA-MM-DD:HHMM`) |
+| `camera_enviar.php`, `cartao_enviar.php` | `X-API-Key` (só `API_KEY`) | Quadros da câmera e respostas aos pedidos do cartão |
 | `vincular.php` | Código de vinculação (uso único) | Entrega o token definitivo ao ESP32 |
 | `cron.php` | Só linha de comando | Trocas programadas, offline, timer e resumo diário |
 
@@ -388,8 +456,8 @@ O roteiro em [`docs/verificacao-manual.md`](docs/verificacao-manual.md) diz, pá
 
 **Token do ESP32:**
 - Enquanto nenhum token for gerado, vale a `API_KEY` do `config.php` (modo compatível).
-- Depois da vinculação ou de "Gerar novo", só o token `sd_hw_` é aceito.
-- "Revogar" bloqueia os dois.
+- Depois da vinculação ou de "Gerar novo", só o token `sd_hw_` é aceito do controlador. A câmera continua com a `API_KEY`.
+- "Revogar" bloqueia os dois, e também a câmera.
 </details>
 
 <details>
@@ -433,7 +501,8 @@ Bancos de versões anteriores são atualizados sozinhos no primeiro acesso ao pa
 <details>
 <summary><b>Dependências</b></summary>
 
-- **Firmware** (instaladas pelo PlatformIO): Adafruit GFX, Adafruit SSD1306, RTClib, DHT sensor library, Adafruit NeoPixel, Adafruit SHT4x, ArduinoJson 7 e WiFiManager.
+- **Firmware da câmera:** só o que já vem com o Arduino para ESP32 (câmera, Wi-Fi, HTTPS e cartão SD).
+- **Firmware do controlador** (instaladas pelo PlatformIO): Adafruit GFX, Adafruit SSD1306, RTClib, DHT sensor library, Adafruit NeoPixel, Adafruit SHT4x, ArduinoJson 7 e WiFiManager.
 - **Painel:** Chart.js e Lucide (ícones), carregados via CDN.
 - **Servidor:** PHP 8 com PDO MySQL e cURL (para o Telegram).
 </details>
@@ -441,7 +510,9 @@ Bancos de versões anteriores são atualizados sozinhos no primeiro acesso ao pa
 <details>
 <summary><b>Limitações conhecidas</b></summary>
 
-- **Atualização de firmware pelo painel (OTA):** não implementada. O firmware é gravado pelo cabo USB.
+- **Atualização pelo painel (OTA):** vale só para o controlador. A câmera é gravada pelo cabo USB.
+- **Vídeo:** é uma sequência de fotos, sem som e sem gravação contínua. No cartão ficam só as fotos de 30 em 30 minutos.
+- **Visão noturna:** a troca do filtro IR-cut ainda não foi testada com o hardware montado.
 - **"Esqueci a senha" por e-mail:** não existe. O administrador gera uma senha temporária.
 - **Irrigação automática:** não implementada. A irrigação é ligada manualmente (painel ou OLED) e só é bloqueada pela proteção da caixa d'água.
 - **Clima por VPD só baixa o VPD:** de dia não há desumidificador nem aquecimento automático para subir o VPD quando o ar fica úmido demais. À noite, o aquecedor noturno cobre esse caso.
