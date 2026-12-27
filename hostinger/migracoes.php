@@ -33,11 +33,19 @@ const CONFIG_PADRAO = [
     'vpd_vegetativo_max' => '1.2',
     'vpd_floracao_min' => '1.2',
     'vpd_floracao_max' => '1.6',
-    // Clima por VPD: faixa da muda (vegetação e floração usam as faixas acima) e travas.
+    // Clima por VPD: faixas da germinação e da muda (vegetação e floração usam as faixas acima) e travas.
+    // Germinação bem úmida: VPD 0,3–0,6 kPa (≈ 81–90% de umidade a 25 °C).
+    'vpd_germinacao_min' => '0.3',
+    'vpd_germinacao_max' => '0.6',
     'vpd_muda_min' => '0.4',
     'vpd_muda_max' => '0.8',
     'clima_trava_temp' => '28',
-    'clima_trava_umid' => '60',
+    'clima_trava_umid' => '60',  // antiga trava única; hoje só o valor de partida das travas por fase (migração 014)
+    // Trava do umidificador por fase: ele nunca passa desta umidade na fase em uso.
+    'clima_trava_umid_germinacao' => '90',
+    'clima_trava_umid_muda' => '60',
+    'clima_trava_umid_vegetativo' => '60',
+    'clima_trava_umid_floracao' => '60',
     'clima_min_ligado' => '3',      // minutos que cada aparelho fica ligado no mínimo
     'clima_min_desligado' => '3',   // minutos que fica desligado no mínimo (e acomodação entre os dois)
     // Caixa d'água: alerta abaixo deste percentual da capacidade (70 L).
@@ -397,10 +405,20 @@ function erro_faixa_vpd(float $min, float $max): ?string
 }
 
 // Comando "clima_vpd": "ativa;fase;min;max;travaTemp;travaUmid;minLigado;minDesligado",
-// ex.: "1;2;1.20;1.60;28.0;60;3;3" (fase 0 muda, 1 vegetação, 2 floração; tempos mínimos em minutos).
+// ex.: "1;2;1.20;1.60;28.0;60;3;3" (fase 0 muda, 1 vegetação, 2 floração, 3 germinação [firmware 2.15];
+// tempos mínimos em minutos).
+const FASES_CLIMA_CHAVE = [0 => 'muda', 1 => 'vegetativo', 2 => 'floracao', 3 => 'germinacao'];
+const FASES_CLIMA_NOME = [0 => 'muda', 1 => 'vegetação', 2 => 'floração', 3 => 'germinação'];
+
+// Trava do umidificador da fase (cada fase tem a sua; a antiga trava única é o valor de reserva).
+function trava_umid_da_fase(array $cfg, string $chaveFase, $reserva = 60): int
+{
+    return (int) round((float) ($cfg['clima_trava_umid_' . $chaveFase] ?? $cfg['clima_trava_umid'] ?? $reserva));
+}
+
 function clima_valido(string $valor): bool
 {
-    if (!preg_match('/^([01]);([0-2]);(\d\.\d{1,2});(\d\.\d{1,2});(\d{2}(?:\.\d)?);(\d{2});(\d{1,2});(\d{1,2})$/', $valor, $m)) {
+    if (!preg_match('/^([01]);([0-3]);(\d\.\d{1,2});(\d\.\d{1,2});(\d{2}(?:\.\d)?);(\d{2});(\d{1,2});(\d{1,2})$/', $valor, $m)) {
         return false;
     }
     $travaTemp = (float) $m[5];
@@ -410,6 +428,49 @@ function clima_valido(string $valor): bool
     return erro_faixa_vpd((float) $m[3], (float) $m[4]) === null
         && $travaTemp >= 15 && $travaTemp <= 40 && $travaUmid >= 30 && $travaUmid <= 95
         && $minLigado >= 1 && $minLigado <= 15 && $minDesligado >= 1 && $minDesligado <= 15;
+}
+
+// ---------------- Enchimento automático da caixa d'água (firmware 2.14.0) ----------------
+// Comando "caixa_auto": "ativa;min;max" em % da capacidade (70 L), ex.: "1;30;90".
+// Limites iguais aos do firmware (interpretarCaixaAuto()): mínimo 5-85 %, máximo 20-95 %
+// (acima de 95 % a água entra na zona cega do sensor) e máximo pelo menos 10 pontos acima do mínimo.
+const CAIXA_AUTO_MIN_LIMITES = [5, 85];
+const CAIXA_AUTO_MAX_LIMITES = [20, 95];
+const CAIXA_AUTO_FAIXA_MINIMA = 10;
+const CAIXA_AUTO_PADRAO_FIRMWARE = '1;30;90';
+
+function caixa_auto_valido(string $valor): bool
+{
+    if (!preg_match('/^([01]);(\d{1,2});(\d{1,2})$/', $valor, $m)) {
+        return false;
+    }
+    $min = (int) $m[2];
+    $max = (int) $m[3];
+    return $min >= CAIXA_AUTO_MIN_LIMITES[0] && $min <= CAIXA_AUTO_MIN_LIMITES[1]
+        && $max >= CAIXA_AUTO_MAX_LIMITES[0] && $max <= CAIXA_AUTO_MAX_LIMITES[1]
+        && $max - $min >= CAIXA_AUTO_FAIXA_MINIMA;
+}
+
+// Como o clima: se o ESP32 reiniciou com o padrão de fábrica (memória apagada) e antes usava
+// outro mínimo/máximo, reenvia o último que ele confirmou.
+function ressincronizar_caixa_auto_apos_boot(string $valorBoot, int $idEvento): bool
+{
+    if ($valorBoot !== CAIXA_AUTO_PADRAO_FIRMWARE) {
+        return false;
+    }
+    $stmt = db()->prepare("SELECT valor FROM comandos_sistema WHERE tipo = 'caixa_auto' AND id < ? ORDER BY id DESC LIMIT 1");
+    $stmt->execute([$idEvento]);
+    $anterior = $stmt->fetchColumn();
+    if ($anterior === false || $anterior === $valorBoot || !caixa_auto_valido((string) $anterior)) {
+        return false;
+    }
+    $pendente = (int) db()->query("SELECT COUNT(*) FROM comandos_pendentes WHERE tipo = 'caixa_auto' AND status = 'pendente'")->fetchColumn();
+    if ($pendente > 0) {
+        return false;
+    }
+    enfileirar_sincronizacao('caixa_auto', 'caixa', (string) $anterior);
+    registrar_evento_painel('dispositivo', 'caixa', 'caixa_auto_reenviado', 'servidor');
+    return true;
 }
 
 // Depois de reiniciar, o ESP32 informa o clima que tirou da memória (evento "clima_vpd" de origem
@@ -436,7 +497,7 @@ function ressincronizar_clima_apos_boot(string $valorBoot, int $idEvento): bool
     return true;
 }
 
-// Mantém a faixa de VPD do ESP32 igual à da fase em uso, sem ninguém precisar mexer em Comandos.
+// Mantém a faixa de VPD (e a trava de umidade) do ESP32 igual à da fase em uso, sem ninguém precisar mexer em Comandos.
 // O ESP32 guarda uma faixa só (a do comando "clima_vpd"), usada pelo clima do umidificador e pelo
 // aquecedor noturno. Esta função reenvia esse comando quando:
 //   - a fase do cultivo muda ($modo = 'vegetativo' ou 'floracao'): passa para a faixa da nova fase;
@@ -456,7 +517,7 @@ function sincronizar_faixa_vpd(?string $modo = null, string $usuario = 'sincroni
     if (count($p) !== 8) {
         return false;
     }
-    $chaves = [0 => 'muda', 1 => 'vegetativo', 2 => 'floracao'];
+    $chaves = FASES_CLIMA_CHAVE;
     $fase = $modo === null ? (int) $p[1] : ($modo === 'floracao' ? 2 : 1);
     if (!isset($chaves[$fase])) {
         return false;
@@ -465,11 +526,11 @@ function sincronizar_faixa_vpd(?string $modo = null, string $usuario = 'sincroni
     $min = (float) ($cfg['vpd_' . $chaves[$fase] . '_min'] ?? 0);
     $max = (float) ($cfg['vpd_' . $chaves[$fase] . '_max'] ?? 0);
     $travaTemp = (float) ($cfg['clima_trava_temp'] ?? $p[4]);
-    $travaUmid = (int) round((float) ($cfg['clima_trava_umid'] ?? $p[5]));
+    $travaUmid = trava_umid_da_fase($cfg, $chaves[$fase], $p[5]);
     $minLigado = (int) ($cfg['clima_min_ligado'] ?? $p[6]);
     $minDesligado = (int) ($cfg['clima_min_desligado'] ?? $p[7]);
     // Mesmos limites que o enviar_comando.php aceita do painel (e que o firmware confere).
-    $nomes = [0 => 'muda', 1 => 'vegetação', 2 => 'floração'];
+    $nomes = FASES_CLIMA_NOME;
     $erroFaixa = erro_faixa_vpd($min, $max);
     if ($erroFaixa !== null) {
         $motivo = 'Faixa de VPD da ' . $nomes[$fase] . ' não enviada ao ESP32: ' . $erroFaixa . '.';
@@ -719,6 +780,14 @@ function atividade_dispositivo(int $limite = 4): array
                 'vinculado' => ['ok', 'Dispositivo vinculado', 'Token sd_hw_••••' . $extra . ' entregue ao ESP32'],
                 'vinculo_gerado' => ['ok', 'Token de vinculação gerado', 'Válido por ' . VINCULO_DISPOSITIVO_MIN . ' min'],
                 'clima_reenviado' => ['atencao', 'Clima por VPD reenviado', 'O ESP32 voltou no padrão de fábrica e recebeu a configuração anterior'],
+                // Atualização remota (firmware 2.16.0)
+                'ota_enviada' => ['ok', 'Firmware enviado ao servidor', 'Versão ' . $extra . ' pronta para instalar'],
+                'ota_pedida' => ['ok', 'Atualização pedida', 'Versão ' . $extra . ' · aguardando o ESP32'],
+                'ota_cancelada' => ['atencao', 'Atualização cancelada', 'O pedido não chegou a ser entregue ao ESP32'],
+                'ota_iniciada' => ['ok', 'Atualizando o firmware', 'Baixando a versão ' . $extra],
+                'ota_falhou' => ['falha', 'Atualização falhou', texto_falha_ota($extra) . ' · segue na versão anterior'],
+                'ota_instalada' => ['ok', 'Firmware atualizado pelo painel', 'Versão ' . $extra . ' rodando'],
+                'ota_revertida' => ['falha', 'Atualização desfeita', 'A versão ' . $extra . ' não iniciou direito e o ESP32 voltou à anterior'],
             ];
             if (isset($mapa[$valor])) {
                 [$item['cor'], $item['titulo'], $item['detalhe']] = $mapa[$valor];
@@ -727,6 +796,22 @@ function atividade_dispositivo(int $limite = 4): array
         $saida[] = $item;
     }
     return $saida;
+}
+
+// Motivo de falha informado pelo ESP32 no evento "ota_falhou:<motivo>".
+function texto_falha_ota(string $motivo): string
+{
+    return [
+        'conexao' => 'Não conectou ao servidor',
+        'http' => 'O servidor recusou o download',
+        'sem_resposta' => 'Sem resposta do servidor',
+        'tamanho' => 'Tamanho do arquivo inválido',
+        'espaco' => 'Sem espaço na partição do ESP32',
+        'md5' => 'Arquivo corrompido no download (MD5 diferente)',
+        'gravacao' => 'Erro ao gravar na memória do ESP32',
+        'download_incompleto' => 'O download parou no meio',
+        'mesma_versao' => 'O ESP32 já está nessa versão',
+    ][$motivo] ?? ('Motivo: ' . $motivo);
 }
 
 function texto_duracao(int $seg): string

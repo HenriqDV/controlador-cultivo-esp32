@@ -122,9 +122,9 @@ function atualizarSoloBarra(soloPercentual) {
   else { pillEl.textContent = 'Encharcado'; pillEl.className = 'pill pill-alert'; }
 }
 
-// Caixa d'água (HC-SR04): paredes retas, 66 x 36 cm de base = 2,376 L por cm de água; 70 L = 100% (≈ 29,5 cm).
+// Caixa d'água (RCWL-1655): 2,062 L por cm de água, calibrado com 20 L medidos (igual ao firmware); 70 L = 100% (≈ 33,9 cm).
 const CAIXA_CAPACIDADE_L = 70;
-const CAIXA_LITROS_POR_CM = 66 * 36 / 1000;
+const CAIXA_LITROS_POR_CM = 20 / (52.5 - 42.8);
 let aguaSemLeitura = false;
 function atualizarAguaBarra(leitura) {
   const valorEl = document.getElementById('aguaValor');
@@ -138,12 +138,15 @@ function atualizarAguaBarra(leitura) {
   const litros = leitura && leitura.agua_litros !== null && leitura.agua_litros !== undefined ? Number(leitura.agua_litros) : null;
   const pct = leitura && leitura.agua_percentual !== null && leitura.agua_percentual !== undefined ? Number(leitura.agua_percentual)
     : (litros !== null ? Math.min(100, litros / CAIXA_CAPACIDADE_L * 100) : null);
+  // Distância medida pelo sensor (face do sensor até a superfície), enviada mesmo fora da faixa da caixa.
+  const dist = leitura && leitura.agua_distancia_cm !== null && leitura.agua_distancia_cm !== undefined ? Number(leitura.agua_distancia_cm) : null;
+  const textoDist = dist !== null && !isNaN(dist) ? 'sensor mede ' + brN(dist, 1) + ' cm' : '';
   if (litros === null || pct === null || isNaN(litros)) {
     valorEl.textContent = '-- L';
     fill.style.width = '0%';
     pill.textContent = aguaSemLeitura ? 'Sensor sem leitura' : 'Aguardando o sensor';
     pill.className = 'pill ' + (aguaSemLeitura ? 'pill-warn' : 'pill-neutro');
-    detalhe.textContent = aguaSemLeitura ? '' : 'disponível a partir do firmware 2.7.0';
+    detalhe.textContent = textoDist ? textoDist + ' (fora da faixa da caixa)' : (aguaSemLeitura ? '' : 'disponível a partir do firmware 2.7.0');
     return;
   }
   valorEl.textContent = brN(litros, 1) + ' L · ' + Math.round(pct) + '%';
@@ -153,13 +156,14 @@ function atualizarAguaBarra(leitura) {
   else if (pct < limite) { pill.textContent = 'Nível baixo — reabasteça'; pill.className = 'pill pill-warn'; }
   else if (pct >= 95) { pill.textContent = 'Cheia'; pill.className = 'pill pill-ok'; }
   else { pill.textContent = 'Nível ok'; pill.className = 'pill pill-ok'; }
-  detalhe.textContent = '≈ ' + brN(litros / CAIXA_LITROS_POR_CM, 1) + ' cm de água · faltam ' + brN(Math.max(0, CAIXA_CAPACIDADE_L - litros), 1) + ' L para encher';
+  detalhe.textContent = '≈ ' + brN(litros / CAIXA_LITROS_POR_CM, 1) + ' cm de água · faltam ' + brN(Math.max(0, CAIXA_CAPACIDADE_L - litros), 1) + ' L para encher'
+    + (textoDist ? ' · ' + textoDist : '');
 }
 
 /* ==================== Caixa d'água (aba) ==================== */
-// Caixa de paredes retas 66 x 36 x 35 cm; 70 L = 100% (≈ 29,5 cm de água). Abaixo de 10% o ESP32 bloqueia a irrigação.
+// Caixa de paredes retas 65,5 x 32,5 x 35 cm (internas); 70 L = 100% (≈ 33,9 cm de água). Abaixo de 10% o ESP32 bloqueia a irrigação.
 const CAIXA_ALTURA_CM = 35;
-const CAIXA_TOTAL_L = CAIXA_LITROS_POR_CM * CAIXA_ALTURA_CM;   // até a borda (≈ 83 L)
+const CAIXA_TOTAL_L = CAIXA_LITROS_POR_CM * CAIXA_ALTURA_CM;   // até a borda (≈ 72 L)
 const CAIXA_PROTECAO_PCT = 10;
 let graficoCaixa = null;
 
@@ -277,6 +281,15 @@ function renderizarCaixa() {
     const variacao = primeira ? litros - Number(primeira.agua_litros) : 0;
     document.getElementById('cxVariacao').textContent = (variacao > 0.05 ? '+' : variacao < -0.05 ? '−' : '') + brN(Math.abs(variacao), 1) + ' L';
     bloqueio.hidden = !(pct < CAIXA_PROTECAO_PCT);
+    // Enchimento automático (relé 7): estado e pontos de abrir/fechar.
+    const cxEnch = document.getElementById('cxEnchimento');
+    if (cxEnch) {
+      const ea = estadoCaixaAuto();
+      const regEa = ultimoRegistroRele(ultimoTodosComandos, 'Entrada de Agua');
+      const aberta = !!regEa && regEa.valor === 'ligado';
+      cxEnch.textContent = !ea.registro ? '' : (aberta ? 'Entrada de água aberta · ' : 'Entrada de água fechada · ') +
+        (ea.ativa ? 'enchimento automático: abre em ' + ea.min + '% e fecha em ' + ea.max + '%' : 'enchimento automático ' + (/^(pausa|trava)/.test(String(ea.origem || '')) ? 'pausado' : 'desativado'));
+    }
     // Projeção: consumo médio (7 dias), autonomia e quando o aviso de nível baixo deve disparar.
     const consumo = consumoCaixaLitrosDia();
     const cEl = document.getElementById('cxConsumo'), aEl = document.getElementById('cxAutonomia'), eEl = document.getElementById('cxEncher');
@@ -808,8 +821,8 @@ function listaComE(nomes) { return nomes.length <= 1 ? nomes.join('') : nomes.sl
 const EQUIPAMENTOS_INICIO = [
   { rele: 'Umidificador', cor: '#6fb3e0' },
   { rele: 'Aquecedor', cor: '#e8a05c' },
-  { rele: 'Saida de Ar', cor: '#b58bc9' },
-  { rele: 'Entrada de Ar', cor: '#9CC65A' },
+  { rele: 'Circulacao de Ar', cor: '#9CC65A' },
+  { rele: 'Entrada de Agua', cor: '#4fa3d1' },
   { rele: 'Ventilador', cor: '#a7b0ab' },
   { rele: 'Irrigacao', cor: '#b98d5e' },
 ];
@@ -868,14 +881,14 @@ const H6_SERIES = [
     faixa: () => [Number(CONFIG.temp_alerta_min), Number(CONFIG.temp_alerta_max)],
     textoFaixa: (a, b) => 'Faixa: ' + brFx(a) + '–' + brFx(b) + ' °C',
     vsFora: l => { const i = numOuNulo(l.temp_interna), e = numOuNulo(l.temp_externa); return (i === null || e === null) ? 'sem leitura externa' : fmtSinal(i - e, 1, ' °C') + ' vs fora'; },
-    acao: { acima: ['Ventilar', 'Saida de Ar'], abaixo: ['Aquecer', 'Aquecedor'] } },
+    acao: { acima: ['Ventilar', 'Circulacao de Ar'], abaixo: ['Aquecer', 'Aquecedor'] } },
   { chave: 'umid', prefixo: 'h6Umid', cor: '#7fa9c2', nome: 'Umidade', nomeMin: 'umidade',
     valor: l => numOuNulo(l.umid_interna),
     fmt: v => Math.round(v) + '%', fmtTend: d => fmtSinal(d, 0, '%/h'), limiarTend: 1,
     faixa: () => [Number(CONFIG.umid_alerta_min), Number(CONFIG.umid_alerta_max)],
     textoFaixa: (a, b) => 'Faixa: ' + a + '–' + b + '%',
     vsFora: l => { const i = numOuNulo(l.umid_interna), e = numOuNulo(l.umid_externa); return (i === null || e === null) ? 'sem leitura externa' : fmtSinal(Math.round(i - e), 0, '%') + ' vs fora'; },
-    acao: { acima: ['Aumentar exaustão', 'Saida de Ar'], abaixo: ['Umidificar', 'Umidificador'] } },
+    acao: { acima: ['Aumentar a circulação', 'Circulacao de Ar'], abaixo: ['Umidificar', 'Umidificador'] } },
   { chave: 'vpd', prefixo: 'h6Vpd', cor: '#eef1ee', nome: 'VPD', nomeMin: 'VPD',
     valor: l => {
       if (l.vpd !== null && l.vpd !== undefined && l.vpd !== '') return Number(l.vpd);
@@ -886,7 +899,7 @@ const H6_SERIES = [
     faixa: () => faixaVpd(ultimoModoAtual),
     textoFaixa: (a, b) => 'Ideal na ' + NOME_MODO[ultimoModoAtual === 'floracao' ? 'floracao' : 'vegetativo'].toLowerCase() + ': ' + fmtKpa(a) + '–' + fmtKpa(b) + ' kPa',
     vsFora: () => { const [a, b] = faixaVpd(ultimoModoAtual); return 'ideal ' + fmtKpa(a) + '–' + fmtKpa(b) + ' kPa'; },
-    acao: { acima: ['Aumentar umidificação', 'Umidificador'], abaixo: ['Reduzir umidade', 'Saida de Ar'] } },
+    acao: { acima: ['Aumentar umidificação', 'Umidificador'], abaixo: ['Reduzir umidade', 'Circulacao de Ar'] } },
 ];
 function serieDe(linhas, valor) {
   return linhas.map(l => ({ ms: msLeitura(l), v: valor(l) })).filter(p => !isNaN(p.ms) && p.v !== null && isFinite(p.v));
@@ -1333,9 +1346,11 @@ function renderizarEquipamentos(ctx) {
       nota = 'Ligado ' + pct + '% do tempo e o VPD ainda ficou acima do ideal em ' + Math.round(fracFora(sV, 'acima') * 100) + '% das leituras: pode estar pequeno para o espaço.';
     else if (eq.rele === 'Aquecedor' && frac >= 0.5 && fracFora(sT, 'abaixo') >= 0.1)
       nota = 'Ligado ' + pct + '% do tempo e a temperatura ainda ficou abaixo do mínimo: confira a potência ou o isolamento.';
-    else if (eq.rele === 'Saida de Ar' && frac >= 0.7 && fracFora(sT, 'acima') >= 0.1)
-      nota = 'Exaustão ligada ' + pct + '% do tempo e a temperatura ainda passou do máximo: confira a vazão.';
-    else if (eq.rele !== 'Irrigacao' && eq.rele !== 'Ventilador' && frac >= 0.95)
+    else if (eq.rele === 'Circulacao de Ar' && frac >= 0.7 && fracFora(sT, 'acima') >= 0.1)
+      nota = 'Circulação ligada ' + pct + '% do tempo e a temperatura ainda passou do máximo: confira a vazão.';
+    else if (eq.rele === 'Entrada de Agua' && frac >= 0.25)
+      nota = 'Entrada de água aberta ' + pct + '% do tempo: confira se a caixa está enchendo ou se há vazamento.';
+    else if (eq.rele !== 'Irrigacao' && eq.rele !== 'Ventilador' && eq.rele !== 'Entrada de Agua' && frac >= 0.95)
       nota = 'Ligado praticamente o tempo todo.';
     return { eq, frac, txt, nota };
   }).sort((a, b) => b.frac - a.frac);
@@ -1426,7 +1441,9 @@ function renderizarStatusInicio(ctx, solo, caixa, saude) {
   }
   // Caixa d'água
   const pctAlerta = Number(CONFIG.agua_alerta_min) || 20;
-  if (aguaSemLeitura) itens.push({ titulo: 'Sensor da caixa d’água sem leitura', detalhe: 'Verifique a alimentação em 5 V e o divisor de tensão no pino ECHO.', acao: 'Ver caixa', aba: 'caixa' });
+  const cxAuto = estadoCaixaAuto();
+  if (!cxAuto.ativa && !cxAuto.pendente && /^trava/.test(String(cxAuto.origem || ''))) itens.push({ titulo: 'Enchimento automático da caixa pausado', detalhe: 'A entrada de água fechou porque ' + MOTIVO_PAUSA_CAIXA[cxAuto.origem] + '. Confira o registro e a mangueira e reative em Comandos.', acao: 'Ver comandos', aba: 'comandos' });
+  if (aguaSemLeitura) itens.push({ titulo: 'Sensor da caixa d’água sem leitura', detalhe: 'Verifique a alimentação em 3,3 V e os fios TRIG/ECHO. Sem leitura, a entrada de água não abre.', acao: 'Ver caixa', aba: 'caixa' });
   else if (caixa && caixa.litros !== null && caixa.litros / CAIXA_CAPACIDADE_L * 100 < pctAlerta) itens.push({ titulo: 'Caixa d’água baixa · ' + brN(caixa.litros, 1) + ' L', detalhe: 'Abaixo de ' + pctAlerta + '%. Abaixo de ' + CAIXA_PROTECAO_PCT + '% a irrigação é bloqueada para proteger a bomba.', acao: 'Ver caixa', aba: 'caixa' });
   else if (caixa && caixa.dias !== null && caixa.dias < 3) itens.push({ titulo: 'Caixa d’água acaba em ~' + brN(caixa.dias, 1) + (caixa.dias < 2 ? ' dia' : ' dias'), detalhe: 'Consumo médio de ' + brN(caixa.consumo, 1) + ' L/dia.' + (caixa.diasAviso > 0 ? ' Aviso de nível baixo em ~' + brN(caixa.diasAviso, 1) + (caixa.diasAviso < 2 ? ' dia.' : ' dias.') : ''), acao: 'Ver caixa', aba: 'caixa', leve: caixa.dias >= 1.5 });
   // Sensores
@@ -1563,8 +1580,8 @@ atualizarCardLuz();
 setInterval(atualizarCardLuz, 1000);
 
 /* ==================== Roda de eventos ==================== */
-const RELES_NA_RODA = ['Ventilador', 'Saida de Ar', 'Aquecedor', 'Umidificador'];
-const RELES_NO_STATUS_RODA = ['Ventilador', 'Saida de Ar'];
+const RELES_NA_RODA = ['Ventilador', 'Circulacao de Ar', 'Aquecedor', 'Umidificador', 'Entrada de Agua'];
+const RELES_NO_STATUS_RODA = ['Ventilador', 'Circulacao de Ar'];
 
 function horaFracionada(dataHoraStr) {
   if (!dataHoraStr) return 0;
@@ -1610,7 +1627,7 @@ function descricaoEvento(c) {
   if (c.tipo === 'acesso') return 'Acesso liberado';
   if (c.tipo === 'notificacao') {
     if (c.alvo === 'telegram') return 'Telegram ' + (c.valor === 'conectado' ? 'conectado' : 'desconectado');
-    const nome = { temperatura: 'temperatura', umidade: 'umidade', solo: 'solo', agua: 'caixa d\'água baixa', vpd: 'VPD', offline: 'dispositivo offline', timer: 'timer não confirmado', resumo: 'resumo diário', teste: 'teste' }[c.alvo] || c.alvo;
+    const nome = { temperatura: 'temperatura', umidade: 'umidade', solo: 'solo', agua: 'caixa d\'água baixa', caixa_auto: 'enchimento da caixa pausado', vpd: 'VPD', offline: 'dispositivo offline', timer: 'timer não confirmado', resumo: 'resumo diário', teste: 'teste' }[c.alvo] || c.alvo;
     if (c.valor === 'falhou') return 'Falha ao enviar aviso no Telegram (' + nome + ')';
     if (c.valor === 'normalizado') return 'Telegram: ' + nome + ' normalizado';
     return 'Aviso no Telegram: ' + nome;
@@ -1662,7 +1679,10 @@ function duracaoCompacta(ms) { const m = Math.max(0, Math.round(ms / 60000)); re
 function duracaoCurta(ms) { const t = formatarDuracao(ms); return t === 'agora mesmo' ? 'menos de 1 min' : t; }
 function origemCurta(origem) {
   return ({ automacao: 'Automático', automatico_luz: 'Automático', retomou_automatico: 'Automático', web: 'Painel', rfid: 'Cartão RFID', manual: 'Botão do OLED',
-    botao: 'Botão', protecao_agua: 'Proteção da bomba', bloqueio_agua: 'Proteção da bomba', pausa_painel: 'Painel', pausa_oled: 'Botão do OLED', sistema: 'Sistema', servidor: 'Servidor', telegram: 'Telegram', boot: 'Ao ligar' })[origem] || origem || '—';
+    botao: 'Botão', protecao_agua: 'Proteção da bomba', bloqueio_agua: 'Proteção da bomba', pausa_painel: 'Painel', pausa_oled: 'Botão do OLED', sistema: 'Sistema', servidor: 'Servidor', telegram: 'Telegram', boot: 'Ao ligar',
+    caixa_min: 'Automático · caixa no mínimo', caixa_max: 'Automático · caixa no máximo', caixa_sem_leitura: 'Proteção da caixa · sensor sem leitura',
+    caixa_sem_vazao: 'Proteção da caixa · não encheu', caixa_tempo: 'Proteção da caixa · tempo máximo', bloqueio_caixa: 'Proteção da caixa',
+    trava_vazao: 'Proteção da caixa · não encheu', trava_tempo: 'Proteção da caixa · tempo máximo' })[origem] || origem || '—';
 }
 function htmlOrigem(origem) {
   const t = origemCurta(origem);
@@ -1754,6 +1774,10 @@ function construirItensRoda() {
       if (c.origem === 'boot' && (anterior ? anterior.valor === c.valor : c.valor === '0')) return;
       const pausa = String(c.origem || '').indexOf('pausa') === 0;
       item = { categoria: 'automacoes', foco: 'Aquecedor', cor: RODA_COR.auto, icone: pausa ? 'pause' : 'moon', vazado: pausa || c.valor !== '1', ...textoAqNoturno(c) };
+    } else if (c.tipo === 'caixa_auto') {
+      const pausa = /^(pausa|trava)/.test(String(c.origem || ''));
+      const v = lerValorCaixaAuto(c.valor);
+      item = { categoria: 'automacoes', foco: 'Entrada de Agua', cor: RODA_COR.auto, icone: pausa ? 'pause' : 'glass-water', vazado: pausa || !(v && v.ativa), grave: /^trava/.test(String(c.origem || '')), ...textoCaixaAuto(c) };
     } else if (c.tipo === 'automacao') {
       const a = automacaoPorChave(c.alvo);
       const rel = a && String(c.origem || '').indexOf('pausa') === 0
@@ -2133,6 +2157,11 @@ async function carregarRodaEventos() {
   automacoesEsp = d.automacoes || {};
   climaEsp = d.clima || null;
   aqNoturnoEsp = d.aquecedor_noturno || null;
+  caixaAutoEsp = d.caixa_auto || null;
+  if (caixaAutoPendente) {
+    const conf = caixaAutoEsp ? lerValorCaixaAuto(caixaAutoEsp.valor) : null;
+    if ((conf && conf.ativa === caixaAutoPendente.ativa && conf.min === caixaAutoPendente.min && conf.max === caixaAutoPendente.max) || Date.now() > caixaAutoPendente.ate) caixaAutoPendente = null;
+  }
   if (aqNoturnoPendente && ((aqNoturnoEsp && (aqNoturnoEsp.valor === '1') === aqNoturnoPendente.ativa) || Date.now() > aqNoturnoPendente.ate)) aqNoturnoPendente = null;
   resolverPendenciaClima();
 
@@ -2150,7 +2179,7 @@ async function carregarRodaEventos() {
       const desde = r && r.desde ? new Date(String(r.desde).replace(' ', 'T')).getTime() : NaN;
       if (!anterior && r && r.valor === c.valor && desde < msEvento(c)) return false;
     }
-    const ehAutomacao = (c.tipo === 'automacao' || c.tipo === 'clima_vpd') && c.origem !== 'boot'; // o boot só reconfirma a configuração
+    const ehAutomacao = (c.tipo === 'automacao' || c.tipo === 'clima_vpd' || c.tipo === 'caixa_auto') && c.origem !== 'boot'; // o boot só reconfirma a configuração
     if (!ehAutomacao && c.tipo !== 'acesso' && c.tipo !== 'alerta' && c.tipo !== 'fase' && c.tipo !== 'notificacao' && !(c.tipo === 'rele' && RELES_NA_RODA.includes(c.alvo))) return false;
     const ts = timestampEvento(c);
     if (!ts) return false;
@@ -2173,14 +2202,16 @@ async function carregarRodaEventos() {
 }
 
 /* ==================== Comandos (botões) ==================== */
-const RELES_CONTROLAVEIS = ['Irrigacao', 'Ventilador', 'Umidificador', 'Entrada de Ar', 'Aquecedor', 'Saida de Ar'];
+const RELES_CONTROLAVEIS = ['Irrigacao', 'Ventilador', 'Umidificador', 'Circulacao de Ar', 'Aquecedor', 'Entrada de Agua'];
 const RELE_ICONE = {
   'Umidificador': 'droplets',
   'Ventilador': 'fan',
   'Irrigacao': 'shower-head',
-  'Entrada de Ar': 'wind',
+  'Circulacao de Ar': 'wind',
   'Aquecedor': 'heater',
-  'Saida de Ar': 'arrow-up-from-line',
+  'Entrada de Agua': 'glass-water',
+  'Saida de Ar': 'arrow-up-from-line',  // relé 7 até o firmware 2.13 (só no histórico)
+  'Entrada de Ar': 'wind',              // relé 4 até o firmware 2.13 (só no histórico)
 };
 
 function estadoAtualRele(todosComandos, nomeRele) {
@@ -2252,9 +2283,9 @@ function renderizarControles(todosComandos) {
   container.innerHTML = cards.join('');
   const autos = document.getElementById('cmdAutomacoes');
   if (autos) {
-    autos.innerHTML = climaHtml.auto + htmlCardAqNoturno(todosComandos);
-    const ativas = (estadoClima().ativa ? 1 : 0) + (estadoAqNoturno().ativa ? 1 : 0);
-    document.getElementById('cmdAutoResumo').innerHTML = '<b>' + ativas + '</b> de 2 ativas';
+    autos.innerHTML = climaHtml.auto + htmlCardAqNoturno(todosComandos) + htmlCardCaixaAuto(todosComandos);
+    const ativas = (estadoClima().ativa ? 1 : 0) + (estadoAqNoturno().ativa ? 1 : 0) + (estadoCaixaAuto().ativa ? 1 : 0);
+    document.getElementById('cmdAutoResumo').innerHTML = '<b>' + ativas + '</b> de 3 ativas';
   }
   renderizarBotoesReles(todosComandos);
 }
@@ -2262,9 +2293,13 @@ function renderizarControles(todosComandos) {
 /* ==================== Clima por VPD (aquecedor + umidificador) ==================== */
 // A lógica roda no ESP32 (atualizarClima()); o painel escolhe a fase, a faixa e as travas.
 // Comando: tipo "clima_vpd", alvo "clima", valor "ativa;fase;min;max;travaTemp;travaUmid;minLigado;minDesligado"
-// (fase 0 muda, 1 vegetação, 2 floração; tempos mínimos em minutos). O ESP32 controla pela média de 1 min.
-// A faixa de cada fase fica nas configurações (vpd_muda_*, vpd_vegetativo_*, vpd_floracao_*), as mesmas dos alertas de VPD.
+// (fase 0 muda, 1 vegetação, 2 floração, 3 germinação [firmware 2.15]; tempos mínimos em minutos).
+// O ESP32 controla pela média de 1 min.
+// A faixa de cada fase fica nas configurações (vpd_germinacao_*, vpd_muda_*, vpd_vegetativo_*, vpd_floracao_*),
+// as mesmas dos alertas de VPD. A trava do umidificador também é por fase (clima_trava_umid_<fase>):
+// a germinação precisa de ar bem úmido e a floração não.
 const FASES_CLIMA = [
+  { chave: 'germinacao', indice: 3, nome: 'Germinação', icone: 'bean', padrao: [0.3, 0.6], travaUmid: 90 },
   { chave: 'muda', indice: 0, nome: 'Muda', icone: 'sprout', padrao: [0.4, 0.8] },
   { chave: 'vegetativo', indice: 1, nome: 'Vegetação', icone: 'leaf', padrao: [0.8, 1.2] },
   { chave: 'floracao', indice: 2, nome: 'Floração', icone: 'flower-2', padrao: [1.2, 1.6] },
@@ -2279,16 +2314,20 @@ let climaAjustesAbertos = false;
 function brN(n, casas) { return Number(n).toFixed(casas).replace('.', ','); }
 // faixa de VPD: 1 casa quando o valor é redondo (1,2), 2 quando não é (1,55)
 function brFx(n) { return Math.abs(n * 10 - Math.round(n * 10)) < 1e-6 ? brN(n, 1) : brN(n, 2); }
-function faseClima(indiceOuChave) { return FASES_CLIMA.find(f => f.indice === indiceOuChave || f.chave === indiceOuChave) || FASES_CLIMA[2]; }
+function faseClima(indiceOuChave) { return FASES_CLIMA.find(f => f.indice === indiceOuChave || f.chave === indiceOuChave) || FASES_CLIMA.find(f => f.chave === 'floracao'); }
 function faixaDaFase(fase) {
   const f = faseClima(fase);
   const mn = Number(CONFIG['vpd_' + f.chave + '_min']), mx = Number(CONFIG['vpd_' + f.chave + '_max']);
   return (isFinite(mn) && isFinite(mx) && mx > mn) ? { min: mn, max: mx } : { min: f.padrao[0], max: f.padrao[1] };
 }
-function travasConfig() {
-  const t = Number(CONFIG.clima_trava_temp), u = Number(CONFIG.clima_trava_umid);
+// Travas da fase: a de umidade é da fase; temperatura e tempos mínimos valem para todas.
+function travaUmidPadrao(fase) { return faseClima(fase).travaUmid || CLIMA_TRAVAS_PADRAO.umid; }
+function travasConfig(fase) {
+  const f = faseClima(fase);
+  const porFase = Number(CONFIG['clima_trava_umid_' + f.chave]);
+  const t = Number(CONFIG.clima_trava_temp), u = porFase > 0 ? porFase : Number(CONFIG.clima_trava_umid);
   const l = Number(CONFIG.clima_min_ligado), d = Number(CONFIG.clima_min_desligado);
-  return { temp: isFinite(t) && t > 0 ? t : CLIMA_TRAVAS_PADRAO.temp, umid: isFinite(u) && u > 0 ? u : CLIMA_TRAVAS_PADRAO.umid,
+  return { temp: isFinite(t) && t > 0 ? t : CLIMA_TRAVAS_PADRAO.temp, umid: isFinite(u) && u > 0 ? u : travaUmidPadrao(fase),
     lig: l >= 1 && l <= 15 ? l : CLIMA_TRAVAS_PADRAO.lig, des: d >= 1 && d <= 15 ? d : CLIMA_TRAVAS_PADRAO.des };
 }
 // Aceita o formato do firmware 2.6.0 (6 campos, tempos de 3 min) e o do 2.6.1 (8 campos).
@@ -2307,7 +2346,7 @@ function estadoClima() {
   if (climaPendente) return Object.assign({}, climaPendente, { pendente: true, registro: true });
   const lido = climaEsp ? lerValorClima(climaEsp.valor) : null;
   if (lido) return Object.assign(lido, { pendente: false, registro: true, origem: climaEsp.origem });
-  const fase = ultimoModoCmd === 'vegetativo' ? 1 : 2, f = faixaDaFase(fase), t = travasConfig();
+  const fase = ultimoModoCmd === 'vegetativo' ? 1 : 2, f = faixaDaFase(fase), t = travasConfig(fase);
   return { ativa: false, fase, min: f.min, max: f.max, travaTemp: t.temp, travaUmid: t.umid, minLigado: t.lig, minDesligado: t.des, pendente: false, registro: false };
 }
 // Só o umidificador participa do clima por VPD (firmware 2.7.2); o aquecedor é um relé comum.
@@ -2345,6 +2384,149 @@ function htmlPassoClima(campo, rotulo, valor, podeMenos, podeMais, mudou) {
     '<button type="button" data-clima-passo="' + campo + '" data-delta="-1" aria-label="Diminuir ' + rotulo.toLowerCase() + '"' + (podeMenos ? '' : ' disabled') + '><svg data-lucide="minus"></svg></button>' +
     '<strong>' + valor + '</strong>' +
     '<button type="button" data-clima-passo="' + campo + '" data-delta="1" aria-label="Aumentar ' + rotulo.toLowerCase() + '"' + (podeMais ? '' : ' disabled') + '><svg data-lucide="plus"></svg></button></div></div>';
+}
+
+/* ==================== Enchimento automático da caixa d'água (firmware 2.14.0) ==================== */
+// Roda no ESP32 (atualizarEnchimentoCaixa()): abre a entrada de água (relé 7) quando a caixa chega no
+// mínimo e fecha no máximo. Comando: tipo "caixa_auto", alvo "caixa", valor "ativa;min;max" (% de 70 L).
+// Travas no ESP32, mesmo com a entrada aberta à mão: fecha no máximo, sem leitura do sensor, se a caixa
+// não subir 2 L em 10 min ou depois de 60 min aberta (nos dois últimos casos a automação pausa).
+const CAIXA_AUTO_LIMITES = { min: [5, 85], max: [20, 95], faixa: 10 };  // iguais ao firmware e ao servidor
+const CAIXA_AUTO_PADRAO = { ativa: true, min: 30, max: 90 };
+const CAIXA_AUTO_VAZAO = { minutos: 10, litros: 2 }, CAIXA_AUTO_ABERTA_MAX_MIN = 60;
+const MOTIVO_PAUSA_CAIXA = {
+  pausa_painel: 'a entrada de água foi acionada manualmente pelo painel',
+  pausa_oled: 'a entrada de água foi acionada manualmente no OLED',
+  trava_vazao: 'a caixa não subiu ' + CAIXA_AUTO_VAZAO.litros + ' L em ' + CAIXA_AUTO_VAZAO.minutos + ' min com a água aberta (falta d’água ou registro fechado?)',
+  trava_tempo: 'a entrada ficou aberta ' + CAIXA_AUTO_ABERTA_MAX_MIN + ' min seguidos',
+};
+let caixaAutoEsp = null;        // { valor: 'ativa;min;max', origem, quando } confirmado pelo ESP32
+let caixaAutoPendente = null;   // { ativa, min, max, ate } enviado e ainda não confirmado
+let caixaAutoRascunho = null;   // { min, max } em edição no card
+let caixaAutoAjustesAbertos = false;
+let caixaAutoAjudaAberta = false;
+
+function lerValorCaixaAuto(valor) {
+  const m = /^([01]);(\d{1,2});(\d{1,2})$/.exec(String(valor || ''));
+  return m ? { ativa: m[1] === '1', min: Number(m[2]), max: Number(m[3]) } : null;
+}
+function valorCaixaAuto(v) { return (v.ativa ? '1' : '0') + ';' + v.min + ';' + v.max; }
+function estadoCaixaAuto() {
+  if (caixaAutoPendente) return { ativa: caixaAutoPendente.ativa, min: caixaAutoPendente.min, max: caixaAutoPendente.max, pendente: true, registro: true };
+  const v = caixaAutoEsp ? lerValorCaixaAuto(caixaAutoEsp.valor) : null;
+  if (v) return Object.assign(v, { pendente: false, registro: true, origem: caixaAutoEsp.origem });
+  return { ativa: false, min: CAIXA_AUTO_PADRAO.min, max: CAIXA_AUTO_PADRAO.max, pendente: false, registro: false };
+}
+function caixaAutoAtivoNoRele(nomeRele) { return nomeRele === 'Entrada de Agua' && estadoCaixaAuto().ativa; }
+function litrosDePct(pct) { return CAIXA_CAPACIDADE_L * pct / 100; }
+function regraCaixaAuto(v) { return 'abre em ' + v.min + '% (' + brN(litrosDePct(v.min), 0) + ' L) · fecha em ' + v.max + '% (' + brN(litrosDePct(v.max), 0) + ' L)'; }
+// Por que a entrada de água não pode abrir agora ('' = pode). Igual ao entradaAguaBloqueada() do ESP32.
+function bloqueioEntradaAgua() {
+  const pct = caixaPercentualAtual();
+  if (pct === null) return 'Caixa sem leitura do sensor';
+  if (pct >= estadoCaixaAuto().max) return 'Caixa no máximo (' + estadoCaixaAuto().max + '%)';
+  return '';
+}
+
+function htmlCardCaixaAuto(todosComandos) {
+  const est = estadoCaixaAuto();
+  const reg = ultimoRegistroRele(todosComandos, 'Entrada de Agua');
+  const aberta = !!reg && reg.valor === 'ligado';
+  const pct = caixaPercentualAtual();
+  const origem = String(est.origem || '');
+  let titulo, detalhe;
+  if (est.pendente) { titulo = est.ativa ? 'Aplicando…' : 'Desativando…'; detalhe = 'aguardando o ESP32'; }
+  else if (!est.registro) { titulo = 'Desativado'; detalhe = 'requer firmware 2.14 no ESP32'; }
+  else if (!est.ativa && MOTIVO_PAUSA_CAIXA[origem]) { titulo = /^trava/.test(origem) ? 'Pausado · proteção' : 'Pausado'; detalhe = MOTIVO_PAUSA_CAIXA[origem]; }
+  else if (!est.ativa) { titulo = 'Desativado'; detalhe = 'toque para ativar'; }
+  else if (pct === null) { titulo = 'Ativo · sem leitura'; detalhe = 'a entrada só abre com o sensor da caixa lendo'; }
+  else if (aberta) { titulo = 'Ativo · enchendo'; detalhe = 'fecha ao chegar em ' + est.max + '% · agora ' + Math.round(pct) + '%'; }
+  else { titulo = 'Ativo · em espera'; detalhe = 'abre quando a caixa baixar a ' + est.min + '% · agora ' + Math.round(pct) + '%'; }
+  const haAberta = aberta ? formatarDuracao(Date.now() - inicioEstadoRele('Entrada de Agua', reg)) : '';
+  const cor = '#4fa3d1';
+  const linhaRele = '<div class="vpd-equip"><div class="vpd-eq' + (aberta ? ' on' : '') + '"><div class="vpd-eq-icone" style="background:' + corSuave(cor) + ';color:' + cor + '"><svg data-lucide="glass-water"></svg></div>' +
+    '<div class="vpd-eq-texto"><strong>Entrada de Água<small>Relé ' + RELE_NUMERO['Entrada de Agua'] + '</small></strong><span>' + escapeHtml(aberta ? 'aberta' + (haAberta && haAberta !== 'agora mesmo' ? ' há ' + haAberta : '') : 'fechada') + '</span></div>' +
+    '<span class="vpd-pill' + (aberta ? ' on' : '') + '">' + (aberta ? 'Aberta' : 'Fechada') + '</span></div></div>';
+
+  let ajustes;
+  if (caixaAutoAjustesAbertos) {
+    const r = caixaAutoRascunho || { min: est.min, max: est.max };
+    const L = CAIXA_AUTO_LIMITES;
+    const alterado = r.min !== est.min || r.max !== est.max;
+    ajustes = '<button type="button" class="vpd-ajustes-btn" data-caixa-ajustes aria-expanded="true"><span><svg data-lucide="sliders-horizontal"></svg>Nível mínimo e máximo</span><svg data-lucide="chevron-up"></svg></button>' +
+      '<div class="vpd-ajustes"><h5>Quando abrir e fechar a entrada de água</h5><div class="auto-faixa">' +
+        htmlPassoCaixa('min', 'Abre em', r.min + '% · ' + brN(litrosDePct(r.min), 0) + ' L', r.min - 5 >= L.min[0], r.min + 5 <= Math.min(L.min[1], r.max - L.faixa), r.min !== est.min) +
+        htmlPassoCaixa('max', 'Fecha em', r.max + '% · ' + brN(litrosDePct(r.max), 0) + ' L', r.max - 5 >= Math.max(L.max[0], r.min + L.faixa), r.max + 5 <= L.max[1], r.max !== est.max) +
+      '</div><p>De ' + L.min[0] + '% a ' + L.max[1] + '%, com pelo menos ' + L.faixa + ' pontos entre os dois. O máximo para em ' + L.max[1] + '%: acima disso a água fica perto demais do sensor e a leitura some.</p>' +
+      '<button type="button" class="vpd-restaurar" data-caixa-restaurar><svg data-lucide="rotate-ccw"></svg>Restaurar padrão (' + CAIXA_AUTO_PADRAO.min + '% e ' + CAIXA_AUTO_PADRAO.max + '%)</button></div>' +
+      (alterado ? '<div class="cmd-confirmacao"><span>Ajuste não salvo</span><button type="button" class="cmd-confirmar-nao" data-caixa-cancelar>Cancelar</button><button type="button" class="cmd-confirmar-sim" data-caixa-salvar' + (est.pendente ? ' disabled' : '') + '>Salvar</button></div>' : '');
+  } else {
+    ajustes = '<button type="button" class="vpd-ajustes-btn" data-caixa-ajustes aria-expanded="false"><span><svg data-lucide="sliders-horizontal"></svg>Nível mínimo e máximo</span>' +
+      '<span><small>' + est.min + '% – ' + est.max + '%</small><svg data-lucide="chevron-down"></svg></span></button>';
+  }
+
+  return '<div class="rele-card auto-card vpd-card' + (est.ativa ? ' liberado' : '') + (est.pendente ? ' pendente' : '') + '" id="cardCaixaAuto">' +
+    '<div class="vpd-topo"><div class="rele-icone vpd-icone"><svg data-lucide="glass-water"></svg></div>' +
+      '<div class="rele-estado"><span class="rele-rotulo">Caixa d’água · enchimento</span><strong>' + titulo + '</strong>' + escapeHtml(detalhe) + '</div>' +
+      '<button type="button" class="switch" role="switch" aria-checked="' + est.ativa + '" aria-label="Enchimento automático da caixa d’água" data-caixa-auto-switch' + (est.pendente ? ' disabled' : '') + '></button></div>' +
+    linhaRele +
+    '<div class="vpd-pontos">' +
+      '<span><small>Abre em</small><b>' + est.min + '% · ' + brN(litrosDePct(est.min), 0) + ' L</b></span>' +
+      '<span><small>Fecha em</small><b>' + est.max + '% · ' + brN(litrosDePct(est.max), 0) + ' L</b></span>' +
+      '<span><small>Caixa agora</small><b>' + (pct === null ? 'sem leitura' : Math.round(pct) + '% · ' + brN(litrosDePct(pct), 1) + ' L') + '</b></span></div>' +
+    ajustes +
+    '<details class="ajuda" data-caixa-ajuda' + (caixaAutoAjudaAberta ? ' open' : '') + '><summary><svg data-lucide="info"></svg>Como o enchimento decide<svg data-lucide="chevron-down" class="ajuda-seta"></svg></summary><div><ul>' +
+      '<li>Roda no ESP32, mesmo sem internet, pelo sensor ultrassônico da caixa.</li>' +
+      '<li>Abre a entrada de água quando a caixa chega em <b>' + est.min + '%</b> e fecha em <b>' + est.max + '%</b>.</li>' +
+      '<li>Sem leitura do sensor, a entrada fecha na hora e não abre, porque não daria para saber quando parar.</li>' +
+      '<li>Se a caixa não subir ' + CAIXA_AUTO_VAZAO.litros + ' L a cada ' + CAIXA_AUTO_VAZAO.minutos + ' min com a água aberta, ou se ficar aberta ' + CAIXA_AUTO_ABERTA_MAX_MIN + ' min seguidos, fecha e pausa a automação. Confira a água e reative aqui.</li>' +
+      '<li>Mesmo aberta à mão, a entrada fecha ao chegar no máximo.</li>' +
+      '<li>Abrir ou fechar a entrada de água à mão pausa esta automação.</li></ul></div></details></div>';
+}
+function htmlPassoCaixa(campo, rotulo, valor, podeMenos, podeMais, mudou) {
+  return htmlPassoClima(campo, rotulo, valor, podeMenos, podeMais, mudou).replace(/data-clima-passo=/g, 'data-caixa-passo=');
+}
+async function enviarCaixaAuto(novo) {
+  caixaAutoPendente = Object.assign({}, novo, { ate: Date.now() + 90 * 1000 });
+  renderizarControles(ultimoTodosComandos);
+  const ok = await enviarComando('caixa_auto', 'caixa', valorCaixaAuto(novo), null);
+  if (!ok) { caixaAutoPendente = null; renderizarControles(ultimoTodosComandos); return false; }
+  [6000, 15000, 30000].forEach(ms => setTimeout(() => { carregarRodaEventos().catch(() => {}); }, ms));
+  return true;
+}
+document.addEventListener('click', async ev => {
+  const sw = ev.target.closest('.switch[data-caixa-auto-switch]');
+  if (sw && !sw.disabled) { const est = estadoCaixaAuto(); enviarCaixaAuto({ ativa: !est.ativa, min: est.min, max: est.max }); return; }
+  if (ev.target.closest('[data-caixa-ajustes]')) { caixaAutoAjustesAbertos = !caixaAutoAjustesAbertos; if (!caixaAutoAjustesAbertos) caixaAutoRascunho = null; renderizarControles(ultimoTodosComandos); return; }
+  const bPasso = ev.target.closest('[data-caixa-passo]');
+  if (bPasso && !bPasso.disabled) {
+    const est = estadoCaixaAuto();
+    const r = caixaAutoRascunho || { min: est.min, max: est.max };
+    r[bPasso.dataset.caixaPasso] += Number(bPasso.dataset.delta) * 5;
+    caixaAutoRascunho = r;
+    renderizarControles(ultimoTodosComandos);
+    return;
+  }
+  if (ev.target.closest('[data-caixa-cancelar]')) { caixaAutoRascunho = null; renderizarControles(ultimoTodosComandos); return; }
+  if (ev.target.closest('[data-caixa-restaurar]')) { caixaAutoRascunho = { min: CAIXA_AUTO_PADRAO.min, max: CAIXA_AUTO_PADRAO.max }; renderizarControles(ultimoTodosComandos); return; }
+  const bSalvar = ev.target.closest('[data-caixa-salvar]');
+  if (bSalvar && !bSalvar.disabled && caixaAutoRascunho) {
+    const est = estadoCaixaAuto(), r = caixaAutoRascunho;
+    if (await enviarCaixaAuto({ ativa: est.ativa, min: r.min, max: r.max })) { caixaAutoRascunho = null; caixaAutoAjustesAbertos = false; renderizarControles(ultimoTodosComandos); }
+  }
+});
+document.addEventListener('toggle', ev => { if (ev.target.matches && ev.target.matches('[data-caixa-ajuda]')) caixaAutoAjudaAberta = ev.target.open; }, true);
+// Texto de um registro "caixa_auto" no relógio de eventos.
+function textoCaixaAuto(c) {
+  const v = lerValorCaixaAuto(c.valor);
+  const origem = String(c.origem || '');
+  if (/^trava/.test(origem)) return { titulo: 'Enchimento da caixa pausado', sub: origemCurta(c.origem) };
+  if (/^pausa/.test(origem)) return { titulo: 'Enchimento da caixa pausado', sub: origemCurta(c.origem) + ' · entrada de água acionada manualmente' };
+  if (!v) return { titulo: 'Enchimento da caixa', sub: origemCurta(c.origem) };
+  const anterior = ultimoTodosComandos.find(x => x.tipo === 'caixa_auto' && msEvento(x) < msEvento(c));
+  const ant = anterior ? lerValorCaixaAuto(anterior.valor) : null;
+  if (ant && ant.ativa === v.ativa && (ant.min !== v.min || ant.max !== v.max)) return { titulo: 'Nível da caixa alterado', sub: origemCurta(c.origem) + ' · ' + v.min + '% a ' + v.max + '%' };
+  return { titulo: 'Enchimento da caixa ' + (v.ativa ? 'ativado' : 'desativado'), sub: origemCurta(c.origem) + (v.ativa ? ' · ' + v.min + '% a ' + v.max + '%' : '') };
 }
 
 /* ==================== Aquecedor noturno (firmware 2.10.0) ==================== */
@@ -2499,11 +2681,11 @@ function htmlCardClima(todosComandos) {
   // ajustes (faixa da fase e travas)
   let ajustes;
   if (climaAjustesAbertos) {
-    const fx = faixaDaFase(est.fase), tv = travasConfig();
+    const fx = faixaDaFase(est.fase), tv = travasConfig(est.fase);
     const r = climaRascunho && climaRascunho.fase === est.fase ? climaRascunho : { fase: est.fase, min: fx.min, max: fx.max, temp: tv.temp, umid: tv.umid, lig: tv.lig, des: tv.des };
     const alterado = r.min !== fx.min || r.max !== fx.max || r.temp !== tv.temp || r.umid !== tv.umid || r.lig !== tv.lig || r.des !== tv.des;
     ajustes = '<button type="button" class="vpd-ajustes-btn" data-clima-ajustes aria-expanded="true"><span><svg data-lucide="sliders-horizontal"></svg>Faixa e travas de segurança</span><svg data-lucide="chevron-up"></svg></button>' +
-      '<div class="vpd-ajustes"><h5>Faixa da ' + (fase.indice === 0 ? 'muda' : fase.indice === 1 ? 'vegetação' : 'floração') + '</h5>' +
+      '<div class="vpd-ajustes"><h5>Faixa da ' + fase.nome.toLowerCase() + '</h5>' +
       '<div class="auto-faixa">' +
         htmlPassoClima('min', 'Mínimo', brN(r.min, 2) + ' kPa', r.min - 0.05 >= 0.2 - 1e-9, r.min + 0.05 <= r.max - 0.1 + 1e-9, r.min !== fx.min) +
         htmlPassoClima('max', 'Máximo', brN(r.max, 2) + ' kPa', r.max - 0.05 >= r.min + 0.1 - 1e-9, r.max + 0.05 <= 2.5 + 1e-9, r.max !== fx.max) +
@@ -2511,7 +2693,7 @@ function htmlCardClima(todosComandos) {
       '<h5>Trava de segurança e tempo mínimo</h5><div class="auto-faixa vpd-trava">' +
         htmlPassoClima('umid', 'Umidificador até', Math.round(r.umid) + '%', r.umid - 1 >= 30, r.umid + 1 <= 95, r.umid !== tv.umid) +
         htmlPassoClima('temp', 'Aquecedor até', brN(r.temp, 1) + ' °C', r.temp - 0.5 >= 15, r.temp + 0.5 <= 40, r.temp !== tv.temp) +
-      '</div><p>O umidificador nunca passa dessa umidade, e o aquecedor noturno nunca passa dessa temperatura.</p>' +
+      '</div><p>O umidificador nunca passa dessa umidade na ' + fase.nome.toLowerCase() + ' (cada fase tem a sua), e o aquecedor noturno nunca passa dessa temperatura.</p>' +
       '<div class="auto-faixa">' +
         htmlPassoClima('lig', 'Ligado no mínimo', r.lig + ' min', r.lig - 1 >= 1, r.lig + 1 <= 15, r.lig !== tv.lig) +
         htmlPassoClima('des', 'Desligado no mínimo', r.des + ' min', r.des - 1 >= 1, r.des + 1 <= 15, r.des !== tv.des) +
@@ -2560,7 +2742,7 @@ async function salvarAjustesClima() {
   config['vpd_' + f.chave + '_min'] = r.min.toFixed(2);
   config['vpd_' + f.chave + '_max'] = r.max.toFixed(2);
   config.clima_trava_temp = r.temp.toFixed(1);
-  config.clima_trava_umid = String(Math.round(r.umid));
+  config['clima_trava_umid_' + f.chave] = String(Math.round(r.umid));
   config.clima_min_ligado = String(r.lig);
   config.clima_min_desligado = String(r.des);
   try {
@@ -2581,14 +2763,15 @@ document.addEventListener('click', ev => {
   if (bFase && !bFase.disabled) {
     const est = estadoClima(), fase = Number(bFase.dataset.climaFase);
     if (fase === est.fase) return;
-    const fx = faixaDaFase(fase);
+    const fx = faixaDaFase(fase), tv = travasConfig(fase);
     climaRascunho = null;
-    enviarClima({ ativa: est.ativa, fase, min: fx.min, max: fx.max, travaTemp: est.travaTemp, travaUmid: est.travaUmid, minLigado: est.minLigado, minDesligado: est.minDesligado });
+    // A fase nova leva a própria trava de umidade (germinação bem úmida, floração mais seca).
+    enviarClima({ ativa: est.ativa, fase, min: fx.min, max: fx.max, travaTemp: est.travaTemp, travaUmid: tv.umid, minLigado: est.minLigado, minDesligado: est.minDesligado });
     return;
   }
   const sw = ev.target.closest('.switch[data-clima-switch]');
   if (sw && !sw.disabled) {
-    const est = estadoClima(), fx = faixaDaFase(est.fase), tv = travasConfig();
+    const est = estadoClima(), fx = faixaDaFase(est.fase), tv = travasConfig(est.fase);
     // ao ativar, usa a faixa e as travas salvas no painel
     enviarClima({ ativa: !est.ativa, fase: est.fase, min: est.ativa ? est.min : fx.min, max: est.ativa ? est.max : fx.max, travaTemp: est.ativa ? est.travaTemp : tv.temp,
       travaUmid: est.ativa ? est.travaUmid : tv.umid, minLigado: est.ativa ? est.minLigado : tv.lig, minDesligado: est.ativa ? est.minDesligado : tv.des });
@@ -2597,7 +2780,7 @@ document.addEventListener('click', ev => {
   if (ev.target.closest('[data-clima-ajustes]')) { climaAjustesAbertos = !climaAjustesAbertos; if (!climaAjustesAbertos) climaRascunho = null; renderizarControles(ultimoTodosComandos); return; }
   const bPasso = ev.target.closest('[data-clima-passo]');
   if (bPasso && !bPasso.disabled) {
-    const est = estadoClima(), fx = faixaDaFase(est.fase), tv = travasConfig();
+    const est = estadoClima(), fx = faixaDaFase(est.fase), tv = travasConfig(est.fase);
     const r = climaRascunho && climaRascunho.fase === est.fase ? climaRascunho : { fase: est.fase, min: fx.min, max: fx.max, temp: tv.temp, umid: tv.umid, lig: tv.lig, des: tv.des };
     const passo = { min: 0.05, max: 0.05, temp: 0.5, umid: 1, lig: 1, des: 1 }[bPasso.dataset.climaPasso];
     const campo = bPasso.dataset.climaPasso;
@@ -2609,7 +2792,7 @@ document.addEventListener('click', ev => {
   if (ev.target.closest('[data-clima-cancelar]')) { climaRascunho = null; renderizarControles(ultimoTodosComandos); return; }
   if (ev.target.closest('[data-clima-restaurar]')) {
     const est = estadoClima(), f = faseClima(est.fase);
-    climaRascunho = { fase: est.fase, min: f.padrao[0], max: f.padrao[1], temp: CLIMA_TRAVAS_PADRAO.temp, umid: CLIMA_TRAVAS_PADRAO.umid, lig: CLIMA_TRAVAS_PADRAO.lig, des: CLIMA_TRAVAS_PADRAO.des };
+    climaRascunho = { fase: est.fase, min: f.padrao[0], max: f.padrao[1], temp: CLIMA_TRAVAS_PADRAO.temp, umid: travaUmidPadrao(est.fase), lig: CLIMA_TRAVAS_PADRAO.lig, des: CLIMA_TRAVAS_PADRAO.des };
     renderizarControles(ultimoTodosComandos);
     return;
   }
@@ -2749,7 +2932,7 @@ function automacaoDoRele(nomeRele) {
 
 /* ---------- Automações no relógio de eventos ---------- */
 function ehEventoAutomacao(c) {
-  return c.tipo === 'automacao' || c.tipo === 'clima_vpd' || c.tipo === 'aquecedor_noturno' || (c.tipo === 'rele' && c.origem === 'automacao');
+  return c.tipo === 'automacao' || c.tipo === 'clima_vpd' || c.tipo === 'aquecedor_noturno' || c.tipo === 'caixa_auto' || (c.tipo === 'rele' && c.origem === 'automacao');
 }
 function msEvento(c) { return new Date(String(timestampEvento(c) || '').replace(' ', 'T')).getTime(); }
 function dataEvento(c) {
@@ -2785,6 +2968,7 @@ function leituraEm(campo, ms) {
 function descricaoAutomacao(c) {
   if (c.tipo === 'clima_vpd') return textoClima(c).titulo;
   if (c.tipo === 'aquecedor_noturno') return textoAqNoturno(c).titulo;
+  if (c.tipo === 'caixa_auto') return textoCaixaAuto(c).titulo;
   if (c.tipo === 'rele') {
     return (RELE_ROTULO[c.alvo] || c.alvo) + (c.valor === 'ligado' ? ' ligado' : ' desligado') + ' pela automação';
   }
@@ -2807,6 +2991,13 @@ function detalheAutomacao(c) {
   if (c.tipo === 'aquecedor_noturno') {
     const cf = climaEm(msEvento(c)) || estadoClima();
     return [['Regra', regraAqNoturno(cf)], ['Trava', 'aquecedor até ' + brN(cf.travaTemp, 1) + ' °C'], ['Origem', origemCurta(c.origem)]];
+  }
+  if (c.tipo === 'caixa_auto') {
+    const v = lerValorCaixaAuto(c.valor);
+    const linhas = v ? [['Regra', regraCaixaAuto(v)]] : [];
+    if (MOTIVO_PAUSA_CAIXA[c.origem]) linhas.push(['Motivo', MOTIVO_PAUSA_CAIXA[c.origem]]);
+    linhas.push(['Origem', origemCurta(c.origem)]);
+    return linhas;
   }
   const linhas = [];
   const ms = msEvento(c);
@@ -2998,8 +3189,11 @@ document.addEventListener('click', ev => {
 
 /* ==================== Relés (aba Comandos) ==================== */
 // Número do relé na placa (índice em reles[] do firmware).
-const RELE_NUMERO = { 'Irrigacao': 1, 'Ventilador': 2, 'Umidificador': 3, 'Entrada de Ar': 4, 'Aquecedor': 5, 'Saida de Ar': 7 };
-const RELE_ROTULO = { 'Saida de Ar': 'Saída de Ar', 'Irrigacao': 'Irrigação' };
+const RELE_NUMERO = { 'Irrigacao': 1, 'Ventilador': 2, 'Umidificador': 3, 'Circulacao de Ar': 4, 'Aquecedor': 5, 'Entrada de Agua': 7 };
+// Firmware 2.14.0: o relé 4 liga os dois exaustores ("Circulação de Ar") e o relé 7 enche a caixa.
+// "Saída de Ar" e "Entrada de Ar" só aparecem em registros antigos.
+const RELE_ROTULO = { 'Circulacao de Ar': 'Circulação de Ar', 'Entrada de Agua': 'Entrada de Água', 'Irrigacao': 'Irrigação',
+  'Saida de Ar': 'Saída de Ar (antiga)', 'Entrada de Ar': 'Entrada de Ar (antiga)' };
 // Comandos enviados e ainda não confirmados: nome -> { valor, ate }.
 const relesPendentes = {};
 let ultimoTodosComandos = [];
@@ -3027,8 +3221,8 @@ function renderizarBotoesReles(todosComandos) {
   container.innerHTML = htmlCardLuz(todosComandos);
   const agora = Date.now();
   RELES_CONTROLAVEIS.forEach(nome => {
-    // Trava (relé 6) entra na ordem da placa, antes da Saída de Ar (relé 7).
-    if (nome === 'Saida de Ar') container.insertAdjacentHTML('beforeend', htmlCardAcesso(todosComandos));
+    // Trava (relé 6) entra na ordem da placa, antes da Entrada de Água (relé 7).
+    if (nome === 'Entrada de Agua') container.insertAdjacentHTML('beforeend', htmlCardAcesso(todosComandos));
     const ultimo = ultimoRegistroRele(todosComandos, nome);
     const estadoReal = ultimo ? ultimo.valor : null;
     const pend = relesPendentes[nome];
@@ -3051,12 +3245,20 @@ function renderizarBotoesReles(todosComandos) {
       detalhe = !dur ? '' : (dur === 'agora mesmo' ? dur : 'há ' + dur);
       if (climaAtivoNoRele(nome)) detalhe = 'clima por VPD' + (detalhe ? ' · ' + detalhe : '');
       if (aqNoturnoAtivoNoRele(nome)) detalhe = 'noturno automático' + (detalhe ? ' · ' + detalhe : '');
+      if (caixaAutoAtivoNoRele(nome)) detalhe = 'enchimento automático' + (detalhe ? ' · ' + detalhe : '');
     }
+    if (nome === 'Entrada de Agua' && !pendente && ultimo) titulo = ligado ? 'Aberta' : 'Fechada';
 
     // Proteção da bomba: com a caixa abaixo de 10% a irrigação não liga (o ESP32 também recusa).
     const pctCaixa = nome === 'Irrigacao' ? caixaPercentualAtual() : null;
-    const bloqueada = pctCaixa !== null && pctCaixa < CAIXA_PROTECAO_PCT && !ligado;
+    let bloqueada = pctCaixa !== null && pctCaixa < CAIXA_PROTECAO_PCT && !ligado;
+    let motivoBloqueio = bloqueada ? 'Caixa d\'água abaixo de 10%' : '';
     if (bloqueada) { titulo = 'Bloqueada'; detalhe = 'caixa com ' + Math.round(pctCaixa) + '% · protege a bomba'; }
+    // Entrada de água: não abre com a caixa no máximo nem sem leitura do sensor (o ESP32 também recusa).
+    if (nome === 'Entrada de Agua' && !ligado && !pendente) {
+      const motivo = bloqueioEntradaAgua();
+      if (motivo) { bloqueada = true; motivoBloqueio = motivo; titulo = 'Fechada'; detalhe = motivo.toLowerCase(); }
+    }
 
     const icone = RELE_ICONE[nome] || 'plug';
     const girando = (nome === 'Ventilador' && ligado) ? ' girando' : '';
@@ -3070,7 +3272,7 @@ function renderizarBotoesReles(todosComandos) {
       '<div class="rele-nome">' + escapeHtml(RELE_ROTULO[nome] || nome) + '</div>' +
       '<div class="rele-rodape">' +
         '<div class="rele-estado"><strong>' + titulo + '</strong>' + escapeHtml(detalhe) + '</div>' +
-        '<button type="button" class="switch" role="switch" aria-checked="' + ligado + '" aria-label="' + escapeHtml(RELE_ROTULO[nome] || nome) + '" data-rele="' + escapeHtml(nome) + '"' + (pendente || bloqueada ? ' disabled' : '') + (bloqueada ? ' title="Caixa d\'água abaixo de 10%"' : '') + '></button>' +
+        '<button type="button" class="switch" role="switch" aria-checked="' + ligado + '" aria-label="' + escapeHtml(RELE_ROTULO[nome] || nome) + '" data-rele="' + escapeHtml(nome) + '"' + (pendente || bloqueada ? ' disabled' : '') + (bloqueada ? ' title="' + escapeHtml(motivoBloqueio) + '"' : '') + '></button>' +
       '</div>';
     container.appendChild(card);
   });
@@ -3092,7 +3294,8 @@ document.addEventListener('click', async ev => {
   // Comando manual no aquecedor/umidificador pausa o clima por VPD (o ESP32 faz o mesmo ao receber).
   const pausaClima = climaAtivoNoRele(nome);
   const pausaAq = aqNoturnoAtivoNoRele(nome);
-  const estClima = estadoClima();
+  const pausaCaixa = caixaAutoAtivoNoRele(nome);
+  const estClima = estadoClima(), estCaixa = estadoCaixaAuto();
   const ok = await enviarComando('rele', nome, novoValor, null);
   if (!ok) {
     delete relesPendentes[nome];
@@ -3108,6 +3311,11 @@ document.addEventListener('click', async ev => {
     aqNoturnoPendente = { ativa: false, ate: Date.now() + 90 * 1000 };
     renderizarControles(ultimoTodosComandos);
     mostrarToast('\u2713 comando enviado \u2014 aquecedor noturno pausado', 'ok');
+  }
+  if (pausaCaixa) {
+    caixaAutoPendente = { ativa: false, min: estCaixa.min, max: estCaixa.max, ate: Date.now() + 90 * 1000 };
+    renderizarControles(ultimoTodosComandos);
+    mostrarToast('\u2713 comando enviado \u2014 enchimento automático pausado', 'ok');
   }
   // Reconsulta algumas vezes até o ESP32 confirmar.
   [6000, 15000, 30000].forEach(ms => setTimeout(() => { carregarRodaEventos().catch(() => {}); }, ms));
@@ -3987,6 +4195,7 @@ function haQuanto(ts) {
 async function carregarDispositivo() {
   const antes = DISP;
   DISP = await buscarJson('dispositivo.php');
+  if (document.getElementById('dispOta')) carregarFirmwareOta().catch(() => {});
   if (antes && antes.token.vinculo_expira && !DISP.token.vinculo_expira && DISP.token.estado === 'ativo' &&
       DISP.atividade.some(a => a.titulo === 'Dispositivo vinculado')) {
     vincCodigoAtual = null;
@@ -4103,6 +4312,112 @@ document.getElementById('btnVincGerar').addEventListener('click', async ev => {
   const d = await postDispositivo('vincular', ev.currentTarget);
   if (d) { vincCodigoAtual = d.codigo; renderizarDispositivo(); }
 });
+
+/* ==================== Atualização remota do firmware (OTA, firmware 2.16.0) ==================== */
+// firmware.php guarda o .bin e enfileira o comando "ota"; o ESP32 baixa, confere o MD5, grava e reinicia.
+// Só aparece para administradores (a seção #dispOta só existe no HTML deles).
+let OTA = null;
+let otaPoll = null;
+let otaConfirmarId = null;
+function tamanhoMB(b) { return brN(b / 1048576, 2) + ' MB'; }
+// Estado da última atualização, pelos eventos do ESP32 (mais novo primeiro).
+function estadoOta() {
+  if (!OTA) return null;
+  if (OTA.pendente) return { tipo: 'pedida', texto: 'Aguardando o ESP32 buscar a versão ' + OTA.pendente.versao + '…' };
+  const e = (OTA.eventos || [])[0];
+  if (!e) return null;
+  const [chave, extra] = String(e.valor).split(/:(.*)/s);
+  const recente = Date.now() - new Date(String(e.quando).replace(' ', 'T')).getTime() < 15 * 60 * 1000;
+  if (chave === 'ota_pedida' && recente) return { tipo: 'pedida', texto: 'Pedido entregue · aguardando o ESP32 começar…' };
+  if (chave === 'ota_iniciada' && recente) return { tipo: 'andamento', texto: 'Baixando e gravando a versão ' + extra + '… o ESP32 reinicia sozinho ao terminar.' };
+  if (chave === 'ota_falhou') return { tipo: 'falha', texto: 'Última tentativa falhou (' + extra + '). O ESP32 seguiu na versão anterior.' };
+  if (chave === 'ota_revertida') return { tipo: 'falha', texto: 'A versão ' + extra + ' não iniciou direito e o ESP32 voltou à anterior.' };
+  if (chave === 'ota_instalada') return { tipo: 'ok', texto: 'Versão ' + extra + ' instalada pelo painel ' + horaOuData(e.quando) + '.' };
+  return null;
+}
+async function carregarFirmwareOta() {
+  OTA = await buscarJson('firmware.php');
+  renderizarFirmwareOta();
+}
+function renderizarFirmwareOta() {
+  if (!OTA || !document.getElementById('dispOta')) return;
+  const atual = OTA.atual && OTA.atual.versao;
+  const est = estadoOta();
+  document.getElementById('otaTitulo').textContent = 'Versão atual: ' + (atual || 'desconhecida');
+  const texto = document.getElementById('otaTexto');
+  if (est) { texto.textContent = est.texto; texto.className = 'disp-texto ota-' + est.tipo; }
+  const emAndamento = est && (est.tipo === 'pedida' || est.tipo === 'andamento');
+  const lista = document.getElementById('otaLista');
+  lista.innerHTML = OTA.arquivos.length ? OTA.arquivos.map(a => {
+    const ehAtual = a.versao === atual;
+    const confirmando = otaConfirmarId === a.id;
+    const botao = ehAtual ? '<span class="pill pill-auto" style="padding:2px 8px;">instalada</span>'
+      : '<button type="button" class="btn ' + (confirmando ? 'btn-verde-sec' : 'btn-sec') + '" data-ota-instalar="' + a.id + '"' + (emAndamento ? ' disabled' : '') + '>' + (confirmando ? 'Confirmar' : 'Instalar') + '</button>';
+    return '<li><div><strong>Versão ' + escapeHtml(a.versao) + '</strong><small>' + tamanhoMB(a.tamanho) + ' · enviada ' + escapeHtml(horaOuData(a.criado_em)) + (a.enviado_por ? ' por ' + escapeHtml(a.enviado_por) : '') + '</small></div>' +
+      botao + '<button type="button" class="btn btn-sec btn-icone" data-ota-remover="' + a.id + '" title="Apagar arquivo"' + (emAndamento ? ' disabled' : '') + '><svg data-lucide="trash-2"></svg></button></li>';
+  }).join('') + (OTA.pendente ? '<li><div><small>Pedido ainda não entregue ao ESP32.</small></div><button type="button" class="btn btn-sec" data-ota-cancelar>Cancelar</button></li>' : '')
+    : '<li class="vazio">Nenhum firmware enviado ainda.</li>';
+  // Acompanha a atualização em andamento a cada 5 s.
+  if (emAndamento && !otaPoll) otaPoll = setInterval(() => { if (abaAtual === 'dispositivo' && document.visibilityState === 'visible') carregarFirmwareOta().catch(() => {}); }, 5000);
+  else if (!emAndamento && otaPoll) { clearInterval(otaPoll); otaPoll = null; carregarDispositivo().catch(() => {}); }
+  if (window.lucide) lucide.createIcons();
+}
+async function postFirmwareOta(corpo) {
+  try {
+    const r = await fetch('firmware.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+    if (r.status === 401) { window.location.href = 'login.php'; return null; }
+    const d = await r.json();
+    if (!d.ok) { mostrarToast(d.detalhe || ('erro: ' + (d.erro || 'desconhecido')), 'erro'); return null; }
+    OTA = d;
+    renderizarFirmwareOta();
+    return d;
+  } catch (e) { mostrarToast('falha de rede: ' + e.message, 'erro'); return null; }
+}
+// Envia o .bin cru (com barra de progresso). O cabeçalho X-Firmware-Nome impede envio por outro site.
+function enviarArquivoOta(arquivo) {
+  const barra = document.getElementById('otaBarra'), fill = document.getElementById('otaBarraFill'), btn = document.getElementById('btnOtaEnviar');
+  if (!/\.bin$/i.test(arquivo.name)) { mostrarToast('escolha o arquivo firmware.bin', 'erro'); return; }
+  if (OTA && arquivo.size > OTA.limite_bytes) { mostrarToast('arquivo maior que a partição do ESP32', 'erro'); return; }
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', 'firmware.php');
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.setRequestHeader('X-Firmware-Nome', arquivo.name.replace(/[^\w.\-]/g, '_'));
+  barra.hidden = false; fill.style.width = '0%'; btn.disabled = true;
+  xhr.upload.onprogress = ev => { if (ev.lengthComputable) fill.style.width = Math.round(ev.loaded / ev.total * 100) + '%'; };
+  xhr.onloadend = () => {
+    barra.hidden = true; btn.disabled = false;
+    if (xhr.status === 401) { window.location.href = 'login.php'; return; }
+    let d = null;
+    try { d = JSON.parse(xhr.responseText); } catch (e) { /* resposta não JSON */ }
+    if (!d || !d.ok) { mostrarToast((d && d.detalhe) || ('falha ao enviar (HTTP ' + xhr.status + ')'), 'erro'); return; }
+    OTA = d;
+    renderizarFirmwareOta();
+    mostrarToast('\u2713 versão ' + d.arquivo.versao + ' enviada \u2014 toque em Instalar', 'ok');
+  };
+  xhr.send(arquivo);
+}
+if (document.getElementById('dispOta')) {
+  const entrada = document.getElementById('otaArquivo');
+  document.getElementById('btnOtaEnviar').addEventListener('click', () => entrada.click());
+  entrada.addEventListener('change', () => { if (entrada.files[0]) enviarArquivoOta(entrada.files[0]); entrada.value = ''; });
+  document.getElementById('otaLista').addEventListener('click', async ev => {
+    const bInst = ev.target.closest('[data-ota-instalar]');
+    if (bInst && !bInst.disabled) {
+      const id = Number(bInst.dataset.otaInstalar);
+      if (otaConfirmarId !== id) {  // primeiro toque pede confirmação
+        otaConfirmarId = id; renderizarFirmwareOta();
+        setTimeout(() => { if (otaConfirmarId === id) { otaConfirmarId = null; renderizarFirmwareOta(); } }, 6000);
+        return;
+      }
+      otaConfirmarId = null;
+      if (await postFirmwareOta({ acao: 'instalar', id })) mostrarToast('\u2713 atualização pedida \u2014 o ESP32 reinicia sozinho ao terminar', 'ok');
+      return;
+    }
+    const bRem = ev.target.closest('[data-ota-remover]');
+    if (bRem && !bRem.disabled) { await postFirmwareOta({ acao: 'remover', id: Number(bRem.dataset.otaRemover) }); return; }
+    if (ev.target.closest('[data-ota-cancelar]')) { if (await postFirmwareOta({ acao: 'cancelar' })) mostrarToast('pedido cancelado', 'ok'); }
+  });
+}
 
 /* ==================== Notificações (Telegram) ==================== */
 let NOTIF = null;

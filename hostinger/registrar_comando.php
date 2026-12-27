@@ -50,6 +50,15 @@ try {
         }
     }
 
+    // Mesmo reenvio para o enchimento automático da caixa d'água.
+    if ($tipo === 'caixa_auto' && $origem === 'boot') {
+        try {
+            ressincronizar_caixa_auto_apos_boot($valor, $idEvento);
+        } catch (Throwable $e) {
+            error_log('ressincronizar_caixa_auto_apos_boot: ' . $e->getMessage());
+        }
+    }
+
     // ESP32 informou outra duração do modo manual (ex.: memória do relógio zerada):
     // reenvia a do painel, se ainda não houver um envio pendente.
     if ($tipo === 'luz_duracao') {

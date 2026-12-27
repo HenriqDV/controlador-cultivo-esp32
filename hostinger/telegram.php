@@ -264,6 +264,23 @@ function avaliar_faixas_leitura(): void
             $ligado
         );
     }
+
+    // Enchimento automático pausado por uma trava de segurança do ESP32 (firmware 2.14.0):
+    // a entrada de água fechou sem a caixa encher. Normaliza quando o usuário reativa.
+    $caixaAuto = db()->query("SELECT valor, origem FROM comandos_sistema WHERE tipo = 'caixa_auto' ORDER BY id DESC LIMIT 1")->fetch();
+    if ($caixaAuto) {
+        $travado = str_starts_with((string) $caixaAuto['valor'], '0;') && str_starts_with((string) $caixaAuto['origem'], 'trava');
+        $motivo = $caixaAuto['origem'] === 'trava_tempo'
+            ? 'a entrada de água ficou aberta 60 min seguidos'
+            : 'a caixa não subiu 2 L em 10 min com a água aberta';
+        notificar_condicao(
+            'caixa_auto',
+            $travado,
+            '🚱 Enchimento automático da caixa pausado: ' . $motivo . '. Confira se tem água no registro e a mangueira, e reative em Comandos.',
+            '✅ Enchimento automático da caixa reativado.',
+            $ligado
+        );
+    }
 }
 
 // Offline: avaliado no cron e a cada leitura (para avisar o "normalizado" na hora).

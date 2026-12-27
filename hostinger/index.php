@@ -139,7 +139,7 @@ $ehAdmin = auth_eh_admin();
           <div class="barra-trilho agua"><div class="agua-preenchimento" id="aguaPreenchimento"></div><div class="agua-limite" id="aguaLimite" title="Alerta de n&iacute;vel baixo"></div></div>
           <div class="barra-rodape"><div class="barra-escala"><span>0</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div></div>
           <span class="agua-detalhe" id="aguaDetalhe"></span>
-          <p class="barra-nota" id="aguaNota" hidden>O sensor da caixa d&apos;&aacute;gua (HC-SR04) n&atilde;o respondeu nas &uacute;ltimas 3 leituras. Verifique a alimenta&ccedil;&atilde;o em 5 V e o divisor de tens&atilde;o no pino ECHO.</p>
+          <p class="barra-nota" id="aguaNota" hidden>O sensor da caixa d&apos;&aacute;gua (RCWL-1655) n&atilde;o respondeu nas &uacute;ltimas 3 leituras. Verifique a alimenta&ccedil;&atilde;o em 3,3 V, os fios TRIG/ECHO e se a &aacute;gua n&atilde;o est&aacute; a menos de 20 cm do sensor (caixa transbordando).</p>
           <div class="ini-dados">
             <div><span>Consumo</span><strong id="aguaConsumo">--</strong></div>
             <div><span>Autonomia</span><strong id="aguaAutonomia">--</strong></div>
@@ -305,7 +305,7 @@ $ehAdmin = auth_eh_admin();
         <h1 class="titulo-aba">Caixa d&apos;&aacute;gua</h1>
         <div class="aba-topo-selos">
           <span class="cx-selo" id="cxVivo"><i></i>Aguardando o sensor</span>
-          <span class="cx-selo cx-medida"><svg data-lucide="ruler"></svg>70 L &middot; 66 &times; 36 &times; 35 cm</span>
+          <span class="cx-selo cx-medida"><svg data-lucide="ruler"></svg>70 L &middot; 65,5 &times; 32,5 &times; 35 cm</span>
         </div>
       </div>
 
@@ -330,6 +330,7 @@ $ehAdmin = auth_eh_admin();
             <div class="cx-ind"><span><svg data-lucide="droplets"></svg>Falta para encher</span><strong id="cxFalta">—</strong></div>
           </div>
           <div class="cx-bloqueio" id="cxBloqueio" hidden><svg data-lucide="shield-alert"></svg>Irriga&ccedil;&atilde;o bloqueada: caixa abaixo de 10%.</div>
+          <span class="agua-detalhe" id="cxEnchimento"></span>
         </div>
       </div>
 
@@ -342,7 +343,7 @@ $ehAdmin = auth_eh_admin();
         </div>
       </div>
 
-      <details class="ajuda"><summary><svg data-lucide="info"></svg>Como o n&iacute;vel &eacute; medido<svg data-lucide="chevron-down" class="ajuda-seta"></svg></summary><div><ul><li>Sensor ultrass&ocirc;nico (HC-SR04) na tampa mede a dist&acirc;ncia at&eacute; a &aacute;gua.</li><li>100% = 70 L, a cerca de 29,5 cm do fundo.</li><li>Abaixo de 10% o ESP32 bloqueia a irriga&ccedil;&atilde;o para proteger a bomba.</li><li>Autonomia e consumo usam a m&eacute;dia dos &uacute;ltimos 7 dias.</li><li>O aviso de n&iacute;vel baixo &eacute; ajustado em <a href="#configuracoes" data-ir-aba="configuracoes">Configura&ccedil;&otilde;es</a>.</li></ul></div></details>
+      <details class="ajuda"><summary><svg data-lucide="info"></svg>Como o n&iacute;vel &eacute; medido<svg data-lucide="chevron-down" class="ajuda-seta"></svg></summary><div><ul><li>Sensor ultrass&ocirc;nico &agrave; prova d&apos;&aacute;gua (RCWL-1655), 20 cm acima da borda da caixa, mede a dist&acirc;ncia at&eacute; a &aacute;gua.</li><li>100% = 70 L, a cerca de 33,9 cm do fundo (2,06 L por cm, calibrado com 20 L medidos).</li><li>Abaixo de 10% o ESP32 bloqueia a irriga&ccedil;&atilde;o para proteger a bomba.</li><li>A entrada de &aacute;gua (rel&eacute; 7) abre sozinha no n&iacute;vel m&iacute;nimo e fecha no m&aacute;ximo. Ajuste os dois em <a href="#comandos" data-ir-aba="comandos">Comandos</a>, no card &ldquo;Caixa d&apos;&aacute;gua &middot; enchimento&rdquo;.</li><li>Autonomia e consumo usam a m&eacute;dia dos &uacute;ltimos 7 dias.</li><li>O aviso de n&iacute;vel baixo &eacute; ajustado em <a href="#configuracoes" data-ir-aba="configuracoes">Configura&ccedil;&otilde;es</a>.</li></ul></div></details>
     </div>
 
     <!-- ===================== ABA: HISTÓRICO ===================== -->
@@ -519,6 +520,21 @@ $ehAdmin = auth_eh_admin();
             <button type="button" class="btn btn-verde-sec" id="btnVincGerar"><svg data-lucide="plus"></svg>Gerar token de vincula&ccedil;&atilde;o</button>
           </div>
         </section>
+
+<?php if ($ehAdmin): ?>
+        <section class="disp-secao" id="dispOta">
+          <h3 class="disp-secao-titulo"><svg data-lucide="cloud-upload"></svg>Atualizar firmware</h3>
+          <strong class="disp-sub" id="otaTitulo">--</strong>
+          <p class="disp-texto" id="otaTexto">Envie o <code>firmware.bin</code> compilado (pasta <code>.pio/build/esp32-s3-devkitc-1/</code>) e instale no ESP32 pela internet.</p>
+          <ul class="ota-lista" id="otaLista"></ul>
+          <div class="disp-acoes um">
+            <input type="file" id="otaArquivo" accept=".bin,application/octet-stream" hidden>
+            <button type="button" class="btn btn-sec" id="btnOtaEnviar"><svg data-lucide="upload"></svg>Enviar firmware.bin</button>
+          </div>
+          <div class="ota-barra" id="otaBarra" hidden><i id="otaBarraFill"></i></div>
+          <p class="disp-meta">Durante a atualização o controle continua funcionando e a entrada de &aacute;gua fica fechada. Se o arquivo chegar corrompido, o ESP32 descarta e segue na vers&atilde;o atual.</p>
+        </section>
+<?php endif; ?>
 
         <section class="disp-secao" id="dispAtividade">
           <h3 class="disp-secao-titulo"><svg data-lucide="activity"></svg>Atividade recente</h3>

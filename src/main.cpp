@@ -1,7 +1,8 @@
 // =============================================================================
 //  CULTIVO — automação de estufa (ESP32-S3)
 // =============================================================================
-//  Luz (fotoperíodo + override manual), exaustores, trava de acesso e sensores
+//  Luz (fotoperíodo + override manual), circulação de ar, enchimento automático da caixa d'água,
+//  trava de acesso e sensores
 //  de temperatura/umidade do ar e do solo. Interface local: OLED SSD1306 +
 //  botão. Interface remota: dashboard na Hostinger (pasta hostinger/), que o
 //  ESP32 consulta por HTTPS (conexão reaproveitada), com o estado atual a cada
@@ -14,19 +15,22 @@
 //
 //  PINOS
 //    I2C (OLED + RTC DS1307 + SHT40): SDA 8, SCL 9
-//    Solo capacitivo v1.2 (ADC) 6 | Caixa d'água HC-SR04: TRIG 12, ECHO 13 (com divisor 5V->3,3V)
+//    Solo capacitivo v1.2 (ADC) 6 | Caixa d'água RCWL-1655: TRIG 12, ECHO 13 (VCC 3,3 V, sem divisor)
 //    DHT externo 16 | DHT interno 15 (só simulação)
 //    Buzzer 17 | NeoPixel 4 (Wokwi) / 48 (placa) | Botão OLED 5 | Botão trava 19
 //    Relés {42,41,40,39,38,37,36,35}:
 //      0 Luz  1 Irrigacao (pino 41)  2 Ventilador  3 Umidificador (pino 39)
-//      4 Entrada de Ar (pino 38)  5 Aquecedor (pino 37)  6 Trava  7 Saída de Ar
+//      4 Circulacao de Ar (pino 38: exaustores de entrada e de saída juntos)  5 Aquecedor (pino 37)
+//      6 Trava  7 Entrada de Agua (pino 35: enche a caixa d'água)
 //
 //  NVRAM do RTC: bytes 0-7 relés/modo/override da luz, 8-12 horários de luz.
 //  Cópia de tudo isso na flash (NVS "estado"), que não depende da bateria do RTC.
 //  NVS "clima": clima por VPD (fase, faixa de VPD e travas do aquecedor/umidificador)
 //               e aquecedor noturno (chave "aq_not").
+//  NVS "caixa": enchimento automático da caixa d'água (ativa, mínimo e máximo em %).
+//  NVS "ota": versão pedida na última atualização remota, para conferir depois do reinício.
 //
-//  CALIBRAR NO HARDWARE: SOLO_MV_SECO/SOLO_MV_UMIDO, AGUA_SENSOR_ATE_FUNDO_CM, RELE_ATIVO_EM_BAIXO.
+//  CALIBRAR NO HARDWARE: SOLO_MV_SECO/SOLO_MV_UMIDO, AGUA_SENSOR_ATE_FUNDO_CM (leitura com a caixa vazia), RELE_ATIVO_EM_BAIXO.
 // =============================================================================
 
 // Necessário em .cpp (o .ino incluía automaticamente).
@@ -38,7 +42,10 @@
 #define WOKWI_SIMULATION 0
 
 // Versão enviada ao painel (tela Dispositivo). Atualize a cada nova gravação.
-#define FIRMWARE_VERSAO "2.12.3"
+#define FIRMWARE_VERSAO "2.16.0"
+// Marca procurada pelo servidor no .bin enviado pelo painel (firmware.php): confirma que o arquivo é
+// deste projeto e qual versão ele traz. Não mude o texto antes do "=".
+const char FIRMWARE_MARCA[] = "SDEMETRA_FIRMWARE_VERSAO=" FIRMWARE_VERSAO ";";
 #if !WOKWI_SIMULATION
 #include <Adafruit_SHT4x.h>
 #endif
@@ -48,6 +55,8 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <esp_task_wdt.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <WiFiManager.h>
@@ -213,22 +222,37 @@ const int SOLO_MV_MAXIMO_VALIDO = 3150;  // acima: fio de sinal solto (entrada f
 const int SOLO_AMOSTRAS = 16;            // leituras por ciclo; descarta as 4 maiores e as 4 menores
 const int SOLO_FALHAS_PARA_INVALIDAR = 3; // ciclos seguidos fora da faixa até marcar "sem leitura"
 
-// ---------------- CAIXA D'ÁGUA: sensor ultrassônico HC-SR04 ----------------
-// Fica na tampa, virado para baixo. O ECHO do HC-SR04 sai em 5 V: ligue por um divisor
-// (ECHO -> 1 kΩ -> pino 13 -> 2 kΩ -> GND) para não danificar o ESP32-S3. VCC em 5 V.
+// ---------------- CAIXA D'ÁGUA: sensor ultrassônico à prova d'água RCWL-1655 ----------------
+// Modo padrão do módulo (GPIO, sem resistor de modo): TRIG/ECHO igual ao HC-SR04.
+// Alimentação de 2,8 a 5,5 V e o ECHO sai na tensão de VCC: com VCC em 3,3 V o ECHO
+// vai direto ao pino 13, sem divisor. (Se alimentar em 5 V, volte o divisor 1 kΩ/2 kΩ no ECHO.)
+// ZONA CEGA DE ~20 cm: abaixo disso o sensor não enxerga a água.
+// Caixa (medidas internas) 65,5 x 32,5 x 35 cm = 2,129 L por cm; 70 L = 32,9 cm de água.
+// Sensor num suporte em pirâmide (paredes abrindo para baixo) acima da borda.
+// Zero calibrado com a caixa VAZIA: o sensor mede 52,5 cm (a trena dava 57; vale o que o sensor mede).
+// Litros por cm calibrados com 20 L medidos: 52,5 cm (vazia) -> 42,8 cm (20 L) = 2,062 L/cm.
+// Caixa cheia (70 L) = 33,9 cm de água = ~18,6 cm do sensor, dentro da zona cega: mede até ~67 L.
 #define AGUA_TRIG_PIN 12
 #define AGUA_ECHO_PIN 13
-const float CAIXA_COMPRIMENTO_CM = 66.0f;
-const float CAIXA_LARGURA_CM = 36.0f;
+const float CAIXA_COMPRIMENTO_CM = 65.5f;      // medidas INTERNAS
+const float CAIXA_LARGURA_CM = 32.5f;
 const float CAIXA_ALTURA_CM = 35.0f;
-const float CAIXA_CAPACIDADE_L = 70.0f;        // capacidade útil (100%); paredes retas, 66 x 36 = 2,376 L por cm (70 L = 29,5 cm)
-const float AGUA_SENSOR_ATE_FUNDO_CM = 35.0f;  // CALIBRAR: da face do sensor até o fundo (caixa vazia)
-const float AGUA_DISTANCIA_MINIMA_CM = 3.0f;   // zona cega do HC-SR04
+const float CAIXA_CAPACIDADE_L = 70.0f;        // capacidade útil (100%)
+const float AGUA_LITROS_POR_CM = 20.0f / (52.5f - 42.8f); // CALIBRADO: litros colocados / cm que o sensor andou (2,062; as medidas internas davam 2,129)
+const float AGUA_SENSOR_ATE_FUNDO_CM = 52.5f;  // CALIBRAR: "sensor mede" com a caixa VAZIA (zero)
+// Leitura mais perto que isso não vale: zona cega do RCWL (~20 cm) ou, se o sensor estiver
+// alto o bastante, mais perto que a caixa cheia (eco da tampa ou da borda do furo).
+// Nunca pode virar "caixa cheia", senão a proteção da bomba não dispara.
+const float AGUA_ZONA_CEGA_CM = 20.0f;
+const float AGUA_DISTANCIA_CHEIA_CM = AGUA_SENSOR_ATE_FUNDO_CM - CAIXA_CAPACIDADE_L / AGUA_LITROS_POR_CM; // 18,6 cm
+const float AGUA_DISTANCIA_MINIMA_CM = fmaxf(AGUA_ZONA_CEGA_CM, AGUA_DISTANCIA_CHEIA_CM - 2.0f);  // 20 cm (zona cega)
+const float AGUA_DISTANCIA_MAXIMA_CM = AGUA_SENSOR_ATE_FUNDO_CM + 20.0f; // além disso é eco espúrio (parede, chão)
 const unsigned long INTERVALO_AGUA_MS = 10000; // mede a cada 10 s
 const int AGUA_PINGS = 5;                      // usa a mediana de 5 medições
-const unsigned long AGUA_ENTRE_PINGS_MS = 70;  // espera o eco anterior sumir
-const unsigned long AGUA_TIMEOUT_US = 6000;    // ~1 m ida e volta; não trava o loop
+const unsigned long AGUA_ENTRE_PINGS_MS = 100; // transdutor único "ressoa" mais: espera o eco anterior sumir
+const unsigned long AGUA_TIMEOUT_US = 12000;   // ~2 m ida e volta; folga para o atraso do eco do RCWL sem travar o loop
 const int AGUA_FALHAS_PARA_INVALIDAR = 3;      // ciclos seguidos sem eco até marcar "sem leitura"
+#define AGUA_DIAGNOSTICO 1                     // 1 = mostra no serial as 5 medições brutas de cada ciclo (deixe 0 depois de instalar)
 const float AGUA_PROTECAO_IRRIGACAO_PCT = 10.0f; // abaixo disso a irrigação desliga e fica bloqueada (bomba não roda a seco)
 
 #define BOTAO_OLED_PIN 5
@@ -255,16 +279,16 @@ const int RELE_LUZ = 0;              // ver controlarLuz()
 const int RELE_IRRIGACAO = 1;        // "Irrigacao" (pino 41)
 const int RELE_VENTILADOR = 2;       // "Ventilador"
 const int RELE_UMIDIFICADOR = 3;     // "Umidificador" (pino 39)
-const int RELE_ENTRADA_AR = 4;       // "Entrada de Ar" (pino 38)
+const int RELE_CIRCULACAO_AR = 4;    // "Circulacao de Ar" (pino 38): exaustores de entrada e de saída juntos
 const int RELE_AQUECEDOR = 5;        // "Aquecedor" (pino 37)
 const int RELE_ACESSO = 6;           // trava (pulso)
-const int RELE_SAIDA_AR = 7;         // "Saida de Ar" (exaustor de saída)
+const int RELE_ENTRADA_AGUA = 7;     // "Entrada de Agua" (pino 35): válvula/bomba que enche a caixa (antes: Saída de Ar)
 const int PRIMEIRO_RELE_MANUAL = 1;  // menor índice de relé "manual" (usado só como limite de segurança)
 const int CONTROLE_MODO_CULTIVO = -1; // sentinela: item de menu "Modo Cultivo" (não é relé de verdade)
 const int CONTROLE_LUZ_MANUAL = -2;   // sentinela: item de menu "Luz Manual" (override, não é relé de verdade)
 
 // Relés exibidos no menu e no dashboard (luz e trava têm controle próprio).
-const int RELES_MANUAIS[] = {RELE_IRRIGACAO, RELE_VENTILADOR, RELE_UMIDIFICADOR, RELE_ENTRADA_AR, RELE_AQUECEDOR, RELE_SAIDA_AR};
+const int RELES_MANUAIS[] = {RELE_IRRIGACAO, RELE_VENTILADOR, RELE_UMIDIFICADOR, RELE_CIRCULACAO_AR, RELE_AQUECEDOR, RELE_ENTRADA_AGUA};
 const int TOTAL_RELES_MANUAIS = sizeof(RELES_MANUAIS) / sizeof(RELES_MANUAIS[0]);
 
 // ---------------- DISPLAY OLED ----------------
@@ -453,6 +477,8 @@ uint32_t corParaVPD(float vpd);
 void atualizarLEDVPD();
 void aplicarComandoRele(int indiceRele, int valor);
 void acionarRele(int numero, bool ligado);
+bool entradaAguaBloqueada();
+const char* motivoBloqueioEntradaAgua();
 void pausarClimaDoRele(int indiceRele, const char* origem);
 bool luzDeveEstarLigada(const DateTime& now);
 bool horaConfiavel();
@@ -544,6 +570,12 @@ void aplicarComandoRele(int indiceRele, int valor) {
     // Recusa e confirma ao painel que a irrigação continua desligada.
     registrarEventoRele(RELE_IRRIGACAO, false, "bloqueio_agua");
     Serial.println("Irrigacao bloqueada: caixa d'agua abaixo de 10%");
+    return;
+  }
+  if (indiceRele == RELE_ENTRADA_AGUA && novoEstado && entradaAguaBloqueada()) {
+    // Caixa no máximo ou sem leitura do sensor: não abre (não saberia quando parar).
+    registrarEventoRele(RELE_ENTRADA_AGUA, false, "bloqueio_caixa");
+    Serial.printf("Entrada de agua bloqueada: %s\n", motivoBloqueioEntradaAgua());
     return;
   }
   pausarClimaDoRele(indiceRele, "web"); // comando manual tem prioridade sobre o clima por VPD
@@ -1225,6 +1257,11 @@ void alternarReleSelecionado() {
     registrarEventoRele(RELE_IRRIGACAO, false, "bloqueio_agua");
     return;
   }
+  if (releSelecionadoControle == RELE_ENTRADA_AGUA && novoEstado && entradaAguaBloqueada()) {
+    mostrarMensagemTemporaria(isnan(aguaPercentual) ? "Caixa sem leitura" : "Caixa cheia", 1500);
+    registrarEventoRele(RELE_ENTRADA_AGUA, false, "bloqueio_caixa");
+    return;
+  }
   pausarClimaDoRele(releSelecionadoControle, "manual");
   acionarRele(releSelecionadoControle, novoEstado);
   registrarEventoRele(releSelecionadoControle, novoEstado, "manual");
@@ -1287,13 +1324,13 @@ const char* nomeReleControle(int indiceRele) {
     case 3:
       return "Umidificador";
     case 4:
-      return "Entrada de Ar";
+      return "Circulacao de Ar";
     case 5:
       return "Aquecedor";
     case 6:
       return "Trava Acesso";
     case 7:
-      return "Saida de Ar";
+      return "Entrada de Agua";
     default:
       return "Rele";
   }
@@ -1492,9 +1529,11 @@ void restaurarEstadoDaMemoria() {
   modoAtual = (buffer[2] == 1) ? FLORACAO : VEGETACAO;
 
   // Restaura só os relés manuais; a trava nunca volta ligada.
+  // A entrada de água também começa fechada: quem abre é a automação da caixa, com o sensor
+  // já lendo (e o bit 7 de memórias antigas era a Saída de Ar, que não pode virar água ligada).
   for (int i = 0; i < TOTAL_RELES_MANUAIS; i++) {
     int idx = RELES_MANUAIS[i];
-    bool ligado = bitmaskReles & (1 << idx);
+    bool ligado = idx != RELE_ENTRADA_AGUA && (bitmaskReles & (1 << idx));
     acionarRele(idx, ligado);
   }
 
@@ -1639,7 +1678,9 @@ void definirDuracaoLuzRemoto(int minutos) {
 //
 // Comando do painel: tipo "clima_vpd", alvo "clima",
 //   valor "ativa;fase;min;max;travaTemp;travaUmid;minLigado;minDesligado"
-//   ex.: "1;2;1.20;1.60;28.0;60;3;3" (fase: 0 muda, 1 vegetação, 2 floração; tempos em minutos).
+//   ex.: "1;2;1.20;1.60;28.0;60;3;3" (fase: 0 muda, 1 vegetação, 2 floração, 3 germinação; tempos em minutos).
+//   A trava de umidade vem no comando e muda com a fase (o painel guarda uma por fase: a germinação
+//   precisa de ar bem úmido, ~90%, e a floração não).
 //   O formato antigo, sem os dois tempos, também é aceito (usa 3 e 3 min).
 // Um comando manual no umidificador (painel ou OLED) pausa o clima.
 struct ClimaVpd {
@@ -1653,7 +1694,7 @@ struct ClimaVpd {
   int minDesligado;  // minutos
 };
 ClimaVpd clima = { false, 2, 1.20f, 1.60f, 28.0f, 60.0f, 3, 3 };
-const char* NOMES_FASE_CLIMA[] = { "muda", "vegetacao", "floracao" };
+const char* NOMES_FASE_CLIMA[] = { "muda", "vegetacao", "floracao", "germinacao" };
 const unsigned long INTERVALO_CLIMA_MS = 5000;     // amostra e avalia a cada 5 s
 const int AMOSTRAS_MEDIA_CLIMA = 12;               // 12 x 5 s = média de 60 s
 const int AMOSTRAS_MINIMAS_CLIMA = 6;              // precisa de 30 s de leitura para agir
@@ -1705,7 +1746,7 @@ bool interpretarValorClima(const String& valor, ClimaVpd& saida) {
   float mn = NAN, mx = NAN, tt = NAN, tu = NAN;
   int lidos = sscanf(valor.c_str(), "%d;%d;%f;%f;%f;%f;%d;%d", &at, &fase, &mn, &mx, &tt, &tu, &mLig, &mDes);
   if (lidos != 6 && lidos != 8) return false;
-  if ((at != 0 && at != 1) || fase < 0 || fase > 2) return false;
+  if ((at != 0 && at != 1) || fase < 0 || fase > 3) return false;
   if (isnan(mn) || isnan(mx) || mn < 0.2f || mx > 2.5f || mx - mn < 0.1f) return false;
   if (isnan(tt) || tt < 15.0f || tt > 40.0f || isnan(tu) || tu < 30.0f || tu > 95.0f) return false;
   if (mLig < 1 || mLig > 15 || mDes < 1 || mDes > 15) return false;
@@ -1757,8 +1798,10 @@ void definirClimaRemoto(const String& valor) {
 // Comando manual no umidificador: o clima pausa (o comando manual vale).
 // Comando manual no aquecedor: o aquecedor noturno pausa.
 void pausarAquecedorNoturno(const char* origem);
+void pausarCaixaAuto(const char* origem);
 void pausarClimaDoRele(int indiceRele, const char* origem) {
   if (indiceRele == RELE_AQUECEDOR) { pausarAquecedorNoturno(origem); return; }
+  if (indiceRele == RELE_ENTRADA_AGUA) { pausarCaixaAuto(strcmp(origem, "manual") == 0 ? "pausa_oled" : "pausa_painel"); return; }
   if (!clima.ativa || indiceRele != RELE_UMIDIFICADOR) return;
   clima.ativa = false;
   salvarClima();
@@ -1938,6 +1981,165 @@ void pausarAquecedorNoturno(const char* origem) {
   salvarAquecedorNoturno();
   registrarEventoAquecedorNoturno(strcmp(origem, "manual") == 0 ? "pausa_oled" : "pausa_painel");
   Serial.println("Aquecedor noturno pausado por comando manual");
+}
+
+// =========================================================================
+//        ENCHIMENTO AUTOMÁTICO DA CAIXA D'ÁGUA (relé 7 "Entrada de Agua")
+// =========================================================================
+// Abre a entrada de água quando a caixa chega no MÍNIMO e fecha no MÁXIMO (% da capacidade de 70 L).
+// Comando do painel: tipo "caixa_auto", alvo "caixa", valor "ativa;min;max" (ex.: "1;30;90").
+// Limites (iguais aos do servidor, caixa_auto_valido()): mínimo 5-85 %, máximo 20-95 %,
+// máximo pelo menos 10 pontos acima do mínimo. O máximo para em 95 %: acima disso a água entra
+// na zona cega do sensor e a leitura some.
+// Segurança (vale também com a entrada aberta à mão):
+//   - nunca enche acima do máximo;
+//   - sem leitura do sensor, fecha na hora (não saberia quando parar) e não abre;
+//   - aberta há 10 min sem a caixa subir 2 L (falta d'água, registro fechado, mangueira solta): fecha
+//     e PAUSA a automação, para não ficar tentando; reative pelo painel depois de conferir;
+//   - aberta por 60 min seguidos: fecha e pausa a automação.
+// Um comando manual na entrada de água (painel ou OLED) pausa a automação, como no clima.
+// Cada ação registra o relé com a origem: caixa_min, caixa_max, caixa_sem_leitura, caixa_sem_vazao, caixa_tempo.
+// Pausas registram "caixa_auto" com a origem: pausa_painel, pausa_oled, trava_vazao, trava_tempo.
+struct CaixaAuto {
+  bool ativa;
+  int minPct;
+  int maxPct;
+};
+const CaixaAuto CAIXA_AUTO_PADRAO = { true, 30, 90 };  // servidor: CAIXA_AUTO_PADRAO_FIRMWARE = "1;30;90"
+CaixaAuto caixaAuto = CAIXA_AUTO_PADRAO;
+const int CAIXA_AUTO_MIN_MENOR = 5, CAIXA_AUTO_MIN_MAIOR = 85;
+const int CAIXA_AUTO_MAX_MENOR = 20, CAIXA_AUTO_MAX_MAIOR = 95;
+const int CAIXA_AUTO_FAIXA_MINIMA = 10;
+const unsigned long CAIXA_VAZAO_JANELA_MS = 10UL * 60UL * 1000UL; // a cada 10 min aberta...
+const float CAIXA_VAZAO_MINIMA_L = 2.0f;                          // ...a caixa tem que ter subido 2 L
+const unsigned long CAIXA_ABERTA_MAX_MS = 60UL * 60UL * 1000UL;   // aberta por no máximo 60 min seguidos
+unsigned long caixaAbertaEm = 0;      // quando a entrada abriu (0 = fechada)
+unsigned long caixaJanelaEm = 0;      // início da janela de vazão
+float caixaLitrosJanela = NAN;        // litros no início da janela
+
+String valorCaixaAuto() {
+  return String(caixaAuto.ativa ? 1 : 0) + ";" + String(caixaAuto.minPct) + ";" + String(caixaAuto.maxPct);
+}
+
+void registrarEventoCaixaAuto(const char* origem) {
+  enfileirarComandoHostinger("caixa_auto", "caixa", valorCaixaAuto(), origem);
+}
+
+bool interpretarCaixaAuto(const String& valor, CaixaAuto& saida) {
+  int at = -1, mn = -1, mx = -1;
+  char resto = 0;
+  if (sscanf(valor.c_str(), "%d;%d;%d%c", &at, &mn, &mx, &resto) != 3) return false;
+  if (at != 0 && at != 1) return false;
+  if (mn < CAIXA_AUTO_MIN_MENOR || mn > CAIXA_AUTO_MIN_MAIOR) return false;
+  if (mx < CAIXA_AUTO_MAX_MENOR || mx > CAIXA_AUTO_MAX_MAIOR) return false;
+  if (mx - mn < CAIXA_AUTO_FAIXA_MINIMA) return false;
+  saida = { at == 1, mn, mx };
+  return true;
+}
+
+void salvarCaixaAuto() {
+  Preferences p;
+  p.begin("caixa", false);
+  p.putBool("ativa", caixaAuto.ativa);
+  p.putInt("min", caixaAuto.minPct);
+  p.putInt("max", caixaAuto.maxPct);
+  p.end();
+}
+
+void restaurarCaixaAuto() {
+  Preferences p;
+  p.begin("caixa", true);
+  CaixaAuto lida = {
+    p.getBool("ativa", CAIXA_AUTO_PADRAO.ativa),
+    p.getInt("min", CAIXA_AUTO_PADRAO.minPct),
+    p.getInt("max", CAIXA_AUTO_PADRAO.maxPct),
+  };
+  p.end();
+  CaixaAuto conferida;
+  String texto = String(lida.ativa ? 1 : 0) + ";" + String(lida.minPct) + ";" + String(lida.maxPct);
+  caixaAuto = interpretarCaixaAuto(texto, conferida) ? conferida : CAIXA_AUTO_PADRAO;
+  Serial.printf("Caixa d'agua - enchimento automatico %s (enche em %d%%, para em %d%%)\n",
+                caixaAuto.ativa ? "ativo" : "desativado", caixaAuto.minPct, caixaAuto.maxPct);
+}
+
+// Por que a entrada de água não pode abrir agora ("" = pode).
+const char* motivoBloqueioEntradaAgua() {
+  if (isnan(aguaPercentual)) return "caixa sem leitura do sensor";
+  if (aguaPercentual >= caixaAuto.maxPct) return "caixa no maximo";
+  return "";
+}
+
+bool entradaAguaBloqueada() {
+  return motivoBloqueioEntradaAgua()[0] != '\0';
+}
+
+void acionarEntradaAgua(bool abrir, const char* origem) {
+  if (estadoReles[RELE_ENTRADA_AGUA] == abrir) return;
+  acionarRele(RELE_ENTRADA_AGUA, abrir);
+  if (abrir) {  // as contagens de vazão e de tempo começam agora
+    caixaAbertaEm = caixaJanelaEm = millis();
+    caixaLitrosJanela = aguaLitros;
+  }
+  registrarEventoRele(RELE_ENTRADA_AGUA, abrir, origem);
+  salvarEstadoNaMemoria();
+  atualizarOLED = true;
+  Serial.printf("Caixa d'agua - entrada de agua %s (%s) | %.1f L (%.0f%%)\n",
+                abrir ? "ABERTA" : "FECHADA", origem, aguaLitros, aguaPercentual);
+}
+
+// Pausa a automação (comando manual na entrada de água ou trava de segurança).
+void pausarCaixaAuto(const char* origem) {
+  if (!caixaAuto.ativa) return;
+  caixaAuto.ativa = false;
+  salvarCaixaAuto();
+  registrarEventoCaixaAuto(origem);
+  Serial.printf("Caixa d'agua - enchimento automatico pausado (%s)\n", origem);
+}
+
+void definirCaixaAutoRemoto(const String& valor) {
+  CaixaAuto novo;
+  if (!interpretarCaixaAuto(valor, novo)) {
+    Serial.println("Hostinger: caixa_auto invalido: " + valor);
+    return;
+  }
+  caixaAuto = novo;
+  salvarCaixaAuto();
+  registrarEventoCaixaAuto("web");
+  // Desativada pelo painel com a entrada aberta pela automação: fecha (sem ela ninguém fecharia
+  // no máximo). As travas de segurança continuam valendo para a entrada aberta à mão.
+  if (!novo.ativa && estadoReles[RELE_ENTRADA_AGUA]) acionarEntradaAgua(false, "web");
+  atualizarOLED = true;
+}
+
+// Chamada a cada volta do loop(); só age quando algo muda.
+void atualizarEnchimentoCaixa() {
+  unsigned long agora = millis();
+  if (estadoReles[RELE_ENTRADA_AGUA]) {
+    if (caixaAbertaEm == 0) {  // acabou de abrir (pela automação, pelo painel ou pelo OLED)
+      caixaAbertaEm = caixaJanelaEm = agora;
+      caixaLitrosJanela = aguaLitros;
+    }
+    if (isnan(aguaPercentual)) { acionarEntradaAgua(false, "caixa_sem_leitura"); return; }
+    if (aguaPercentual >= caixaAuto.maxPct) { acionarEntradaAgua(false, "caixa_max"); return; }
+    if (isnan(caixaLitrosJanela)) caixaLitrosJanela = aguaLitros;
+    if (agora - caixaJanelaEm >= CAIXA_VAZAO_JANELA_MS) {
+      if (aguaLitros - caixaLitrosJanela < CAIXA_VAZAO_MINIMA_L) {
+        acionarEntradaAgua(false, "caixa_sem_vazao");
+        pausarCaixaAuto("trava_vazao");
+        return;
+      }
+      caixaJanelaEm = agora;
+      caixaLitrosJanela = aguaLitros;
+    }
+    if (agora - caixaAbertaEm >= CAIXA_ABERTA_MAX_MS) {
+      acionarEntradaAgua(false, "caixa_tempo");
+      pausarCaixaAuto("trava_tempo");
+    }
+    return;
+  }
+  caixaAbertaEm = 0;
+  if (!caixaAuto.ativa || isnan(aguaPercentual)) return;
+  if (aguaPercentual <= caixaAuto.minPct) acionarEntradaAgua(true, "caixa_min");
 }
 
 void acaoAquecedorNoturno(bool ligar, const char* motivo, float vpd, float temp, float umid) {
@@ -2570,6 +2772,7 @@ String montarJsonEstado() {
   json += "\"modo_cultivo\":\"" + String(modoAtual == FLORACAO ? "floracao" : "vegetativo") + "\",";
   json += "\"luz_controle\":\"" + String(modoControleLuz == LUZ_AUTOMATICA ? "auto" : (modoControleLuz == LUZ_MANUAL_LIGADA ? "ligada" : "desligada")) + "\",";
   json += "\"aquecedor_noturno\":" + String(aqNoturnoAtivo ? 1 : 0) + ",";
+  json += "\"caixa_auto\":\"" + valorCaixaAuto() + "\",";
   json += "\"reles\":{";
   for (int i = 0; i < TOTAL_RELES; i++) {
     if (i) json += ",";
@@ -2668,6 +2871,186 @@ void atualizarEnvioLeituraRede() {
   enviarJsonHostinger("/registrar_leitura.php", payload);
 }
 
+// ===================== ATUALIZAÇÃO REMOTA DO FIRMWARE (OTA) =====================
+// O painel envia o .bin ao servidor (firmware.php) e enfileira o comando "ota", alvo "firmware",
+// valor "id;md5;versao". O loop() recebe o comando, fecha a entrada de água e passa o pedido à
+// tarefa de rede, que baixa /firmware_baixar.php?id=ID (com o token), grava na outra partição de
+// aplicativo (default_8MB.csv: duas de 3,1 MB), confere o MD5 e reinicia. Enquanto baixa, o loop()
+// segue controlando luz, clima e relés normalmente.
+// Segurança:
+//   - só grava se o arquivo tiver o tamanho anunciado e o MD5 bater; senão descarta e segue na versão atual;
+//   - a versão nova só é confirmada (esp_ota_mark_app_valid_cancel_rollback) depois da primeira resposta do
+//     servidor. Se ela travar ou reiniciar antes disso, o bootloader volta para a versão anterior
+//     (quando o bootloader do core tem rollback; sem ele, a confirmação não faz nada).
+// Eventos (tipo "dispositivo", alvo "ota"): ota_iniciada:<versao>, ota_falhou:<motivo>,
+// ota_instalada:<versao> e ota_revertida:<versao pedida> (estes dois depois do reinício).
+struct PedidoOta {
+  volatile bool pendente;
+  int id;
+  char md5[33];
+  char versao[21];
+};
+PedidoOta pedidoOta = { false, 0, "", "" };
+volatile int otaProgresso = -1;      // 0-100 durante a gravação (mostrado no OLED pelo loop)
+// Falha vista pela tarefa de rede, registrada pelo loop() (enfileirar evento lê o RTC, que é do loop()).
+char otaFalhaMotivo[32] = "";
+volatile bool otaFalhaPendente = false;
+bool otaConfirmarPendente = false;   // versão nova esperando a 1ª resposta do servidor
+const unsigned long OTA_SEM_DADOS_MS = 20000;  // download parado por 20 s: desiste
+
+// Sem isto o core confirmaria a versão nova logo ao ligar; confirmamos depois de falar com o servidor.
+extern "C" bool verifyRollbackLater() { return true; }
+
+bool hex32Valido(const char* t) {
+  if (strlen(t) != 32) return false;
+  for (int i = 0; i < 32; i++) if (!isxdigit((unsigned char)t[i])) return false;
+  return true;
+}
+
+// loop(): comando "ota" do painel.
+void pedirOtaRemoto(const String& valor) {
+  int id = 0;
+  char md5[40] = "", versao[24] = "";
+  if (sscanf(valor.c_str(), "%d;%39[^;];%23s", &id, md5, versao) != 3 || id <= 0 || !hex32Valido(md5)) {
+    Serial.println("Hostinger: comando ota invalido: " + valor);
+    return;
+  }
+  if (pedidoOta.pendente) return;  // já baixando
+  if (strcmp(versao, FIRMWARE_VERSAO) == 0) {
+    enfileirarComandoHostinger("dispositivo", "ota", String("ota_falhou:mesma_versao"), "ota");
+    return;
+  }
+  acionarEntradaAgua(false, "ota");  // nada de água aberta durante a atualização e o reinício
+  pedidoOta.id = id;
+  strlcpy(pedidoOta.md5, md5, sizeof(pedidoOta.md5));
+  strlcpy(pedidoOta.versao, versao, sizeof(pedidoOta.versao));
+  otaProgresso = 0;
+  enfileirarComandoHostinger("dispositivo", "ota", String("ota_iniciada:") + versao, "ota");
+  __sync_synchronize();  // id, md5 e versão gravados antes da tarefa de rede (outro núcleo) ver o pedido
+  pedidoOta.pendente = true;
+  mostrarMensagemTemporaria("Atualizando firmware", 3000);
+  Serial.printf("OTA: pedido da versao %s (arquivo %d)\n", versao, id);
+}
+
+// loop(): mostra o andamento no OLED a cada 10% e registra uma falha vinda da tarefa de rede.
+void mostrarProgressoOta() {
+  if (otaFalhaPendente) {
+    String motivo;
+    {
+      TravaRede trava;
+      motivo = otaFalhaMotivo;
+      otaFalhaPendente = false;
+    }
+    enfileirarComandoHostinger("dispositivo", "ota", "ota_falhou:" + motivo, "ota");
+    mostrarMensagemTemporaria("Firmware: falhou", 4000);
+  }
+  static int ultimoMostrado = -1;
+  int p = otaProgresso;
+  if (p < 0) { ultimoMostrado = -1; return; }
+  if (p / 10 == ultimoMostrado / 10 && ultimoMostrado >= 0) return;
+  ultimoMostrado = p;
+  mostrarMensagemTemporaria("Firmware " + String(p) + "%", 5000);
+}
+
+void falharOta(const char* motivo) {
+  Serial.printf("OTA: falhou (%s); seguindo na versao %s\n", motivo, FIRMWARE_VERSAO);
+  if (Update.isRunning()) Update.abort();
+  httpRede.end();
+  clienteHttps.stop();  // a conexão pode ter ficado no meio do arquivo
+  otaProgresso = -1;
+  {
+    TravaRede trava;
+    strlcpy(otaFalhaMotivo, motivo, sizeof(otaFalhaMotivo));
+    otaFalhaPendente = true;
+  }
+  pedidoOta.pendente = false;
+}
+
+// Tarefa de rede: baixa e grava. Só volta se falhar; no sucesso reinicia o ESP32.
+void executarOta() {
+  atualizarFilaComandosHostinger();  // manda o "ota_iniciada" (enfileirado pelo loop) antes de começar
+
+  char endpoint[48];
+  snprintf(endpoint, sizeof(endpoint), "/firmware_baixar.php?id=%d", pedidoOta.id);
+  ultimaVoltaTarefaRedeEm = millis();
+  if (!httpRede.begin(clienteHttps, cfgUrl + endpoint)) { falharOta("conexao"); return; }
+  httpRede.setTimeout(15000);
+  httpRede.addHeader("X-API-Key", chaveServidor());
+  int status = httpRede.GET();
+  if (status != 200) { falharOta(status > 0 ? "http" : "sem_resposta"); return; }
+  ultimaRespostaServidorEm = millis();
+
+  int tamanho = httpRede.getSize();
+  const esp_partition_t* destino = esp_ota_get_next_update_partition(nullptr);
+  if (tamanho <= 0 || !destino || (uint32_t)tamanho > destino->size) { falharOta("tamanho"); return; }
+  if (!Update.begin(tamanho, U_FLASH)) { falharOta("espaco"); return; }
+  if (!Update.setMD5(pedidoOta.md5)) { falharOta("md5"); return; }
+
+  WiFiClient* fluxo = httpRede.getStreamPtr();
+  static uint8_t bloco[2048];
+  int gravado = 0;
+  unsigned long ultimoDadoEm = millis();
+  while (gravado < tamanho) {
+    ultimaVoltaTarefaRedeEm = millis();  // para o vigia, a tarefa está viva
+    int disponivel = fluxo->available();
+    if (disponivel > 0) {
+      int n = fluxo->readBytes(bloco, min((int)sizeof(bloco), min(disponivel, tamanho - gravado)));
+      if (n <= 0) continue;
+      if ((int)Update.write(bloco, n) != n) { falharOta("gravacao"); return; }
+      gravado += n;
+      ultimoDadoEm = millis();
+      ultimaRespostaServidorEm = ultimoDadoEm;  // download andando = servidor respondendo
+      otaProgresso = (int)((int64_t)gravado * 100 / tamanho);
+    } else {
+      if (!fluxo->connected() || millis() - ultimoDadoEm > OTA_SEM_DADOS_MS) { falharOta("download_incompleto"); return; }
+      vTaskDelay(pdMS_TO_TICKS(2));
+    }
+  }
+  if (!Update.end()) {
+    falharOta(Update.getError() == UPDATE_ERROR_MD5 ? "md5" : "gravacao");
+    return;
+  }
+  httpRede.end();
+
+  Preferences p;
+  p.begin("ota", false);
+  p.putString("alvo", pedidoOta.versao);
+  p.end();
+  Serial.printf("OTA: versao %s gravada (%d bytes). Reiniciando...\n", pedidoOta.versao, tamanho);
+  otaProgresso = 100;
+  atualizarFilaComandosHostinger();  // manda o que ainda estiver na fila
+  delay(500);
+  ESP.restart();
+}
+
+// setup(): depois de uma atualização, informa se a versão nova ficou ou se voltou a anterior.
+void conferirOtaAoLigar() {
+  Serial.println(FIRMWARE_MARCA);
+  const esp_partition_t* rodando = esp_ota_get_running_partition();
+  esp_ota_img_states_t estado;
+  otaConfirmarPendente = rodando && esp_ota_get_state_partition(rodando, &estado) == ESP_OK &&
+                         estado == ESP_OTA_IMG_PENDING_VERIFY;
+  Preferences p;
+  p.begin("ota", false);
+  String alvo = p.getString("alvo", "");
+  if (alvo.length() > 0) p.remove("alvo");
+  p.end();
+  if (alvo.length() == 0) return;
+  if (alvo == FIRMWARE_VERSAO) {
+    enfileirarComandoHostinger("dispositivo", "ota", "ota_instalada:" + alvo, "ota");
+  } else {
+    enfileirarComandoHostinger("dispositivo", "ota", "ota_revertida:" + alvo, "ota");
+  }
+}
+
+// Tarefa de rede: confirma a versão nova na primeira resposta do servidor.
+void confirmarOtaSePreciso() {
+  if (!otaConfirmarPendente || ultimaRespostaServidorEm == 0) return;
+  otaConfirmarPendente = false;
+  esp_err_t r = esp_ota_mark_app_valid_cancel_rollback();
+  Serial.printf("OTA: versao %s confirmada (%s)\n", FIRMWARE_VERSAO, r == ESP_OK ? "ok" : esp_err_to_name(r));
+}
+
 void atualizarComandosPendentesHostinger();
 
 void tarefaRede(void* parametro) {
@@ -2675,6 +3058,8 @@ void tarefaRede(void* parametro) {
   for (;;) {
     ultimaVoltaTarefaRedeEm = millis();
     if (WiFi.status() == WL_CONNECTED) {
+      if (pedidoOta.pendente) executarOta();  // só volta se falhar
+      confirmarOtaSePreciso();
       atualizarVinculoHostinger();
       atualizarFilaComandosHostinger(); // eventos primeiro: o painel confirma os comandos por eles
       atualizarEnvioEstadoRede();
@@ -2811,6 +3196,10 @@ void aplicarComandoRemotoWeb(const String& tipo, const String& alvo, const Strin
     definirClimaRemoto(valor);
   } else if (tipo == "aquecedor_noturno") {
     definirAquecedorNoturnoRemoto(valor);
+  } else if (tipo == "caixa_auto") {
+    definirCaixaAutoRemoto(valor);
+  } else if (tipo == "ota" && alvo == "firmware") {
+    pedirOtaRemoto(valor);
   } else if (tipo == "fotoperiodo") {
     // valor = "HH:MM" (início da luz); a duração vem do modo.
     int h = -1, m = -1;
@@ -3086,14 +3475,14 @@ void atualizarSolo() {
   }
 }
 
-// ---------------- CAIXA D'ÁGUA (HC-SR04) ----------------
-// Uma medição: pulso de 10 µs no TRIG e tempo do eco no ECHO. Compensa a velocidade do som
+// ---------------- CAIXA D'ÁGUA (RCWL-1655, modo GPIO compatível com HC-SR04) ----------------
+// Uma medição: pulso de 20 µs no TRIG (o RCWL pede no mínimo 10 µs) e tempo do eco no ECHO. Compensa a velocidade do som
 // pela temperatura (331,3 + 0,606·T m/s). NAN se não houver eco.
 float medirDistanciaAguaCm() {
   digitalWrite(AGUA_TRIG_PIN, LOW);
   delayMicroseconds(3);
   digitalWrite(AGUA_TRIG_PIN, HIGH);
-  delayMicroseconds(10);
+  delayMicroseconds(20);
   digitalWrite(AGUA_TRIG_PIN, LOW);
   unsigned long duracao = pulseIn(AGUA_ECHO_PIN, HIGH, AGUA_TIMEOUT_US);
   if (duracao == 0) return NAN;
@@ -3102,7 +3491,7 @@ float medirDistanciaAguaCm() {
   return duracao * somMs / 20000.0f;  // µs * m/s -> cm, dividido por 2 (ida e volta)
 }
 
-// Não bloqueante: 5 medições espaçadas de 70 ms a cada 10 s, depois a mediana vira nível, litros e %.
+// Não bloqueante: 5 medições espaçadas de 100 ms a cada 10 s, depois a mediana vira nível, litros e %.
 void atualizarNivelAgua() {
   if (pingsAguaFeitos == 0 && ultimoCicloAguaEm != 0 && millis() - ultimoCicloAguaEm < INTERVALO_AGUA_MS) return;
   if (pingsAguaFeitos > 0 && millis() - ultimoPingAguaEm < AGUA_ENTRE_PINGS_MS) return;
@@ -3114,16 +3503,56 @@ void atualizarNivelAgua() {
 
   // Só medições plausíveis: fora da zona cega e no máximo 20 cm além do fundo.
   float validas[AGUA_PINGS];
-  int n = 0;
+  int n = 0, naZonaCega = 0, semEco = 0, longeDemais = 0;
   for (int i = 0; i < AGUA_PINGS; i++) {
     float d = pingsAgua[i];
-    if (!isnan(d) && d >= AGUA_DISTANCIA_MINIMA_CM && d <= AGUA_SENSOR_ATE_FUNDO_CM + 20.0f) validas[n++] = d;
+    if (isnan(d)) semEco++;
+    else if (d < AGUA_DISTANCIA_MINIMA_CM) naZonaCega++;
+    else if (d <= AGUA_DISTANCIA_MAXIMA_CM) validas[n++] = d;
+    else longeDemais++;
   }
+#if AGUA_DIAGNOSTICO
+  Serial.print("Agua bruto (cm):");
+  for (int i = 0; i < AGUA_PINGS; i++) {
+    if (isnan(pingsAgua[i])) Serial.print(" ---");
+    else Serial.printf(" %.1f", pingsAgua[i]);
+  }
+  Serial.printf(" | validas %d, sem eco %d, zona cega (<%.0f) %d, longe (>%.0f) %d\n",
+                n, semEco, AGUA_DISTANCIA_MINIMA_CM, naZonaCega, AGUA_DISTANCIA_MAXIMA_CM, longeDemais);
+#endif
+  // Distância bruta: mediana de todos os ecos, mesmo fora da faixa da caixa. Vai para o painel
+  // (agua_distancia_cm) para conferir com a trena; litros e % só saem das medições válidas.
+  float ecos[AGUA_PINGS];
+  int nEcos = 0;
+  for (int i = 0; i < AGUA_PINGS; i++) if (!isnan(pingsAgua[i])) ecos[nEcos++] = pingsAgua[i];
+  for (int i = 1; i < nEcos; i++) {
+    float v = ecos[i];
+    int j = i - 1;
+    while (j >= 0 && ecos[j] > v) { ecos[j + 1] = ecos[j]; j--; }
+    ecos[j + 1] = v;
+  }
+  float distanciaBruta = nEcos >= 3 ? ecos[nEcos / 2] : NAN;
+
   if (n < 3) {
-    if (++aguaFalhas >= AGUA_FALHAS_PARA_INVALIDAR && !isnan(aguaPercentual)) {
-      aguaDistanciaCm = aguaNivelCm = aguaLitros = aguaPercentual = NAN;
+    if (isnan(aguaDistanciaCm) != isnan(distanciaBruta) || (!isnan(distanciaBruta) && fabs(aguaDistanciaCm - distanciaBruta) >= 0.5f)) {
       atualizarOLED = true;
-      Serial.println("Caixa d'agua - sem leitura do HC-SR04 (verifique o divisor no ECHO e a alimentacao em 5 V)");
+    }
+    aguaDistanciaCm = distanciaBruta;
+    aguaFalhas++;
+    // Avisa ao chegar no limite, mesmo que nunca tenha havido leitura válida desde o boot.
+    if (aguaFalhas == AGUA_FALHAS_PARA_INVALIDAR) {
+      aguaNivelCm = aguaLitros = aguaPercentual = NAN;
+      atualizarOLED = true;
+      if (semEco >= 3) {
+        Serial.println("Caixa d'agua - RCWL-1655 sem eco: confira VCC 3V3, GND, TRIG->GPIO12, ECHO->GPIO13 e se TRIG/ECHO nao estao trocados");
+      } else if (naZonaCega >= 3) {
+        Serial.printf("Caixa d'agua - eco a menos de %.0f cm: agua na zona cega (caixa acima de ~%.0f L) ou som batendo na tampa/borda do furo\n",
+                      AGUA_DISTANCIA_MINIMA_CM, (AGUA_SENSOR_ATE_FUNDO_CM - AGUA_DISTANCIA_MINIMA_CM) * AGUA_LITROS_POR_CM);
+      } else if (longeDemais >= 3) {
+        Serial.printf("Caixa d'agua - distancia maior que %.0f cm: sensor mirando fora da caixa ou AGUA_SENSOR_ATE_FUNDO_CM errado\n", AGUA_DISTANCIA_MAXIMA_CM);
+      } else {
+        Serial.println("Caixa d'agua - leituras instaveis do RCWL-1655 (eco na parede ou no furo da tampa?)");
+      }
     }
     return;
   }
@@ -3136,7 +3565,7 @@ void atualizarNivelAgua() {
   }
   float distancia = validas[n / 2];
   float nivel = constrain(AGUA_SENSOR_ATE_FUNDO_CM - distancia, 0.0f, CAIXA_ALTURA_CM);
-  float litros = CAIXA_COMPRIMENTO_CM * CAIXA_LARGURA_CM * nivel / 1000.0f;
+  float litros = AGUA_LITROS_POR_CM * nivel;
   float percentual = constrain(litros / CAIXA_CAPACIDADE_L * 100.0f, 0.0f, 100.0f);
 
   bool mudou = isnan(aguaLitros) || fabs(aguaLitros - litros) >= 0.5f;
@@ -3457,6 +3886,7 @@ void setup() {
   controlarLuz(obterAgora());
   restaurarClima();
   restaurarAquecedorNoturno();
+  restaurarCaixaAuto();
   // Informa ao dashboard a fase e os horários de luz em uso. Se a memória do relógio tiver
   // zerado (bateria do RTC fraca ou ausente), o servidor vê a diferença e reenvia o que
   // está salvo no painel.
@@ -3466,6 +3896,8 @@ void setup() {
   registrarEventoDuracaoLuz("boot");
   registrarEventoClima("boot");
   registrarEventoAquecedorNoturno("boot");
+  registrarEventoCaixaAuto("boot");
+  conferirOtaAoLigar();            // depois de uma atualização remota: ficou a versão nova ou voltou a anterior?
   registrarEstadoInicialReles();   // estado real dos relés depois do reinício
 
   carregarConfigRede();
@@ -3524,6 +3956,7 @@ void loop() {
   atualizarBuzzer();           // desliga o beep quando o tempo expira
   atualizarAcesso();           // fecha a trava quando o tempo expira
   atualizarMensagemTemporaria(); // fecha mensagens temporárias do OLED
+  mostrarProgressoOta();       // andamento da atualização remota no OLED
   atualizarBotaoOLED();        // lê o botão de navegação (debounce + clique curto/longo)
   atualizarBotaoAcesso();      // lê o botão físico de liberar acesso
   atualizarTimeoutOLED();      // volta pra tela de descanso por inatividade
@@ -3532,7 +3965,8 @@ void loop() {
   atualizarPulsoSensor();      // apaga o indicador de "sensor vivo" (interno)
   atualizarPulsoSensorExterno(); // apaga o indicador de "sensor vivo" (externo)
   atualizarSolo();             // lê umidade do solo (a cada 1s, com média)
-  atualizarNivelAgua();        // caixa d'água pelo HC-SR04 (a cada 10s, mediana de 5)
+  atualizarNivelAgua();        // caixa d'água pelo RCWL-1655 (a cada 10s, mediana de 5)
+  atualizarEnchimentoCaixa();  // abre a entrada de água no mínimo e fecha no máximo (com travas)
   atualizarPulsoSensorSolo();  // apaga o indicador de "sensor vivo" (solo)
   atualizarSincronizacaoHora(); // tenta NTP periodicamente até sincronizar
   atualizarConexaoWiFi();      // reconecta WiFi com backoff se cair

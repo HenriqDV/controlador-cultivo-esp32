@@ -13,7 +13,7 @@
 
   const ESTAGIOS = { germinacao: 'Germinação', muda: 'Muda', vegetativo: 'Vegetação', floracao: 'Floração' };
   // Faixa de VPD de cada estágio: índice de FASES_CLIMA (0 muda, 1 vegetação, 2 floração).
-  const INDICE_VPD = { germinacao: 0, muda: 0, vegetativo: 1, floracao: 2 };
+  const INDICE_VPD = { germinacao: 3, muda: 0, vegetativo: 1, floracao: 2 };  // índice da fase no clima (FASES_CLIMA)
 
   /* ---------- Escala: o palco tem 390 px de largura e acompanha o espaço disponível ---------- */
   function ajustarEscala() {
@@ -88,7 +88,8 @@
     const d = offline
       ? { luz: false, ventilador: false, entrada: false, saida: false, umidificador: false, aquecedor: false }
       : {
-        luz: luzLigada(), ventilador: ligado('Ventilador'), entrada: ligado('Entrada de Ar'), saida: ligado('Saida de Ar'),
+        // Firmware 2.14.0: os dois exaustores ligam juntos pelo relé 4 ("Circulacao de Ar").
+        luz: luzLigada(), ventilador: ligado('Ventilador'), entrada: ligado('Circulacao de Ar'), saida: ligado('Circulacao de Ar'),
         umidificador: ligado('Umidificador'), aquecedor: ligado('Aquecedor'),
       };
     raiz.dataset.estagio = est.id;
@@ -116,7 +117,7 @@
 
     const txt = v => (v ? 'ligado' : 'desligado');
     palco.setAttribute('aria-label', 'Estufa na fase ' + ESTAGIOS[est.id].toLowerCase() + (dia ? ', dia ' + dia : '') + '. Luz ' + (d.luz ? 'acesa' : 'apagada') +
-      '. Ventilador ' + txt(d.ventilador) + '. Exaustor de entrada ' + txt(d.entrada) + '. Exaustor de saída ' + txt(d.saida) +
+      '. Ventilador ' + txt(d.ventilador) + '. Circulação de ar (exaustores de entrada e saída) ' + txt(d.entrada) +
       '. Umidificador ' + txt(d.umidificador) + '. Aquecedor ' + txt(d.aquecedor) + '.' + (offline ? ' Sem comunicação com o ESP32: estado dos aparelhos desconhecido.' : ''));
     atualizarLeituras(est);
   }

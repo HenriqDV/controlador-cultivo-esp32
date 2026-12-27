@@ -13,7 +13,7 @@ $alvo = trim((string) ($data['alvo'] ?? ''));
 $valor = trim((string) ($data['valor'] ?? ''));
 
 // Whitelist: só comandos que o firmware entende (aplicarComandoRemotoWeb()).
-$relesValidos = ['Irrigacao', 'Ventilador', 'Umidificador', 'Entrada de Ar', 'Aquecedor', 'Saida de Ar'];
+$relesValidos = ['Irrigacao', 'Ventilador', 'Umidificador', 'Circulacao de Ar', 'Aquecedor', 'Entrada de Agua'];
 
 // Clima por VPD: formato e limites em clima_valido() (migracoes.php), os mesmos do firmware.
 
@@ -31,6 +31,9 @@ if ($tipo === 'rele' && in_array($alvo, $relesValidos, true) && in_array($valor,
 } elseif ($tipo === 'aquecedor_noturno' && $alvo === 'aquecedor' && in_array($valor, ['0', '1'], true)) {
     // Aquecedor noturno (firmware 2.10.0): liga quando a luz apaga e desliga em máximo da faixa de VPD - 0,20 kPa.
     $valido = true;
+} elseif ($tipo === 'caixa_auto' && $alvo === 'caixa' && caixa_auto_valido($valor)) {
+    // Enchimento automático da caixa (firmware 2.14.0): "ativa;min;max" em % da capacidade.
+    $valido = true;
 } elseif ($tipo === 'fotoperiodo' && in_array($alvo, ['vegetativo', 'floracao'], true) && horario_fotoperiodo_valido($valor)) {
     // Início da luz "HH:MM"; a duração é fixa no firmware.
     $valido = true;
@@ -46,8 +49,8 @@ if (!$valido) {
 }
 
 try {
-    // Clima por VPD e aquecedor noturno: só o último ajuste ainda não entregue vale.
-    if ($tipo === 'clima_vpd' || $tipo === 'aquecedor_noturno') {
+    // Clima por VPD, aquecedor noturno e enchimento da caixa: só o último ajuste ainda não entregue vale.
+    if ($tipo === 'clima_vpd' || $tipo === 'aquecedor_noturno' || $tipo === 'caixa_auto') {
         $limpar = db()->prepare("DELETE FROM comandos_pendentes WHERE tipo = ? AND status = 'pendente'");
         $limpar->execute([$tipo]);
     }

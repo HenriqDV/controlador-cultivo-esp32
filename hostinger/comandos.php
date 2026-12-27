@@ -47,7 +47,7 @@ try {
         "SELECT COALESCE(dispositivo_timestamp, criado_em) FROM comandos_sistema
          WHERE tipo = 'rele' AND alvo = ? AND id > ? ORDER BY id ASC LIMIT 1"
     );
-    foreach (['Luz', 'Umidificador', 'Ventilador', 'Irrigacao', 'Entrada de Ar', 'Aquecedor', 'Saida de Ar'] as $alvoRele) {
+    foreach (['Luz', 'Umidificador', 'Ventilador', 'Irrigacao', 'Circulacao de Ar', 'Aquecedor', 'Entrada de Agua'] as $alvoRele) {
         $stmtUltimo->execute([$alvoRele]);
         $ultimo = $stmtUltimo->fetch();
         if (!$ultimo) {
@@ -79,6 +79,12 @@ try {
          FROM comandos_sistema WHERE tipo = 'aquecedor_noturno' ORDER BY id DESC LIMIT 1"
     )->fetch() ?: null;
 
+    // Enchimento automático da caixa confirmado pelo ESP32 (firmware 2.14.0; último registro, fora do LIMIT).
+    $caixaAuto = db()->query(
+        "SELECT valor, origem, COALESCE(dispositivo_timestamp, criado_em) AS quando
+         FROM comandos_sistema WHERE tipo = 'caixa_auto' ORDER BY id DESC LIMIT 1"
+    )->fetch() ?: null;
+
     // Automações antigas (firmware 2.5), só para o histórico.
     $automacoes = [];
     $stmtAuto = db()->query(
@@ -101,6 +107,7 @@ try {
         'ultimo_acesso' => $ultimoAcesso,
         'clima' => $clima,
         'aquecedor_noturno' => $aquecedorNoturno,
+        'caixa_auto' => $caixaAuto,
         'automacoes' => (object) $automacoes,
     ]);
 } catch (Throwable $e) {

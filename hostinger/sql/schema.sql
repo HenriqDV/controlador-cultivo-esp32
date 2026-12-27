@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS leituras_ambiente (
   umid_externa DECIMAL(5,2) NULL,
   solo_percentual TINYINT UNSIGNED NULL,
   vpd DECIMAL(4,2) NULL,
-  agua_distancia_cm DECIMAL(5,1) NULL,   -- caixa d'água (HC-SR04)
+  agua_distancia_cm DECIMAL(5,1) NULL,   -- caixa d'água (sensor ultrassônico RCWL-1655)
   agua_litros DECIMAL(5,1) NULL,
   agua_percentual TINYINT UNSIGNED NULL,
   INDEX idx_leituras_criado_em (criado_em)

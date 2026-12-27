@@ -32,8 +32,14 @@ const LIMITES_PREFERENCIAS = [
     'vpd_floracao_max' => [VPD_FAIXA_MIN, VPD_FAIXA_MAX, 2, 'VPD da floração'],
     'vpd_muda_min' => [VPD_FAIXA_MIN, VPD_FAIXA_MAX, 2, 'VPD da muda'],
     'vpd_muda_max' => [VPD_FAIXA_MIN, VPD_FAIXA_MAX, 2, 'VPD da muda'],
+    'vpd_germinacao_min' => [VPD_FAIXA_MIN, VPD_FAIXA_MAX, 2, 'VPD da germinação'],
+    'vpd_germinacao_max' => [VPD_FAIXA_MIN, VPD_FAIXA_MAX, 2, 'VPD da germinação'],
     'clima_trava_temp' => [15, 40, 1, 'Trava do aquecedor'],
     'clima_trava_umid' => [30, 95, 0, 'Trava do umidificador'],
+    'clima_trava_umid_germinacao' => [30, 95, 0, 'Trava do umidificador na germinação'],
+    'clima_trava_umid_muda' => [30, 95, 0, 'Trava do umidificador na muda'],
+    'clima_trava_umid_vegetativo' => [30, 95, 0, 'Trava do umidificador na vegetação'],
+    'clima_trava_umid_floracao' => [30, 95, 0, 'Trava do umidificador na floração'],
     'clima_min_ligado' => [1, 15, 0, 'Tempo mínimo ligado'],
     'clima_min_desligado' => [1, 15, 0, 'Tempo mínimo desligado'],
     'agua_alerta_min' => [0, 90, 0, 'Alerta da caixa d\'água'],
@@ -110,6 +116,7 @@ try {
             ['vpd_vegetativo_min', 'vpd_vegetativo_max', 'VPD da vegetação'],
             ['vpd_floracao_min', 'vpd_floracao_max', 'VPD da floração'],
             ['vpd_muda_min', 'vpd_muda_max', 'VPD da muda'],
+            ['vpd_germinacao_min', 'vpd_germinacao_max', 'VPD da germinação'],
         ];
         foreach ($faixas as [$cMin, $cMax, $rotulo]) {
             if ((float) $atual[$cMin] >= (float) $atual[$cMax]) {
@@ -118,7 +125,7 @@ try {
         }
 
         // Faixas de VPD alteradas agora: também precisam da largura mínima que o firmware exige.
-        foreach (['vegetativo' => 'VPD da vegetação', 'floracao' => 'VPD da floração', 'muda' => 'VPD da muda'] as $f => $rotulo) {
+        foreach (['vegetativo' => 'VPD da vegetação', 'floracao' => 'VPD da floração', 'muda' => 'VPD da muda', 'germinacao' => 'VPD da germinação'] as $f => $rotulo) {
             if (!isset($novos['vpd_' . $f . '_min']) && !isset($novos['vpd_' . $f . '_max'])) {
                 continue;
             }

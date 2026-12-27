@@ -6,7 +6,7 @@ Controla a **luz**, a **ventilação**, a **umidificação**, o **aquecimento**,
 
 ![Painel do Smart Demetra no computador e no celular](docs/img/capa.png)
 
-> **Versão atual:** painel v2 · firmware **v2.11.0** · banco com migrações automáticas até a `012`.
+> **Versão atual:** painel v2 · firmware **v2.16.0** · banco com migrações automáticas até a `015`.
 
 ---
 
@@ -14,13 +14,15 @@ Controla a **luz**, a **ventilação**, a **umidificação**, o **aquecimento**,
 
 - 💡 **Luz automática por fase** — Vegetação 18/6 h ou floração 12/12 h. Você escolhe só a hora em que a luz acende, e o ESP32 confirma o horário em uso.
 - 🌱 **Ciclo de cultivo** — Conta o dia do ciclo e troca de fase na hora ou numa data programada. No **Calendário de manejo** você também marca a data de início e fim de cada fase (germinação, muda, vegetação e floração).
-- 🏡 **Estufa animada no Início** — Uma cena que mostra a planta da fase de hoje, a luz, os ventiladores, o aquecedor e o umidificador conforme o estado **real** dos relés.
+- 🏡 **Estufa animada no Início** — Uma cena que mostra a luz, os ventiladores, o aquecedor e o umidificador conforme o estado **real** dos relés.
 - 📅 **Calendário de manejo** — Registre e agende aplicações (óleo de neem, chá de húmus etc.), com repetição a cada N dias e lembrete no Telegram.
 - 🌡️ **Monitoramento** — Temperatura e umidade dentro e fora da estufa, umidade do solo (sensor capacitivo) e VPD avaliado pela fase ativa, gravados a cada minuto.
-- 🪣 **Caixa d'água** — Nível medido por um HC-SR04 na tampa, em litros e percentual dos 70 L, com aba própria no painel, aviso de nível baixo e **proteção da bomba**: abaixo de 10% a irrigação é desligada e bloqueada.
+- 🪣 **Caixa d'água** — Nível medido por um sensor ultrassônico à prova d'água RCWL-1655 acima da tampa, em litros e percentual dos 70 L, com aba própria no painel, aviso de nível baixo e **proteção da bomba**: abaixo de 10% a irrigação é desligada e bloqueada.
 - 🔔 **Avisos no Telegram** — Leitura fora da faixa, caixa d'água baixa, dispositivo offline, timer não confirmado, resumo diário e lembrete de manejo às 08:00.
-- 🌀 **8 relés** — Luz, irrigação (relé 1), ventilador, umidificador (relé 3), entrada de ar, aquecedor, saída de ar e trava da porta. O ESP32 informa o estado de todos ao ligar.
-- 💨 **Clima por VPD** — Você escolhe a fase (muda, vegetação ou floração), e o umidificador mantém o VPD sempre dentro da faixa: liga antes do máximo e desliga antes do mínimo, sem liga/desliga curto e com trava de umidade. Funciona sem internet ([detalhes](#clima-por-vpd)).
+- 🌀 **8 relés** — Luz, irrigação (relé 1), ventilador, umidificador (relé 3), circulação de ar (relé 4: exaustores de entrada e de saída juntos), aquecedor, trava da porta e entrada de água da caixa (relé 7). O ESP32 informa o estado de todos ao ligar.
+- ☁️ **Atualização do firmware pelo painel (OTA)** — Envie o `firmware.bin` na aba Dispositivo e instale no ESP32 pela internet, sem cabo ([detalhes](#atualização-do-firmware-pelo-painel-ota-firmware-2160)).
+- 🚰 **Enchimento automático da caixa d'água** — O relé 7 abre a entrada de água quando a caixa chega no nível mínimo e fecha no máximo, os dois ajustáveis no painel ([detalhes](#enchimento-automático-da-caixa-dágua-firmware-2140)).
+- 💨 **Clima por VPD** — Você escolhe a fase (germinação, muda, vegetação ou floração), e o umidificador mantém o VPD sempre dentro da faixa: liga antes do máximo e desliga antes do mínimo, sem liga/desliga curto e com trava de umidade. Funciona sem internet ([detalhes](#clima-por-vpd)).
 - ⚡ **Painel ao vivo** — O ESP32 manda o estado atual (leituras e relés) a cada 5 s, e o painel mostra sem recarregar, só com a Hostinger ([detalhes](#painel-ao-vivo)).
 - 🔐 **Acesso seguro** — Várias contas com código de convite, limite de tentativas e token próprio para o ESP32.
 - 📶 **Configuração sem cabo** — Portal Wi-Fi **SmartDemetra-Setup** para escolher a rede e vincular o aparelho ao painel.
@@ -46,7 +48,7 @@ O ESP32 só faz conexões de saída, então não é preciso abrir portas no rote
 ## O painel
 
 ### Início
-A página abre com a **estufa animada**: a planta da fase de hoje (germinação, muda, vegetação ou floração), a luz acesa com seu cone, os ventiladores girando e o **aquecedor** e o **umidificador** desenhados na cena. Tudo reflete o **estado real dos relés** informado pelo ESP32, e a animação pausa quando a aba fica escondida. Se o ESP32 parar de enviar, a cena fica apagada com o aviso **"sem dados"**.
+A página abre com a **estufa animada**: a luz acesa com seu cone, os ventiladores girando e o **aquecedor** e o **umidificador** desenhados na cena. Tudo reflete o **estado real dos relés** informado pelo ESP32, e a animação pausa quando a aba fica escondida. Se o ESP32 parar de enviar, a cena fica apagada com o aviso **"sem dados"**.
 
 - **Selos:** Online/Offline com o tempo da última leitura, fase com o **dia do ciclo** e há quanto tempo a luz está acesa (com a hora de apagar).
 - **Sino:** mostra o que precisa de atenção (manejo pendente ou atrasado) num popup centralizado; ao tocar, abre o Calendário.
@@ -85,12 +87,12 @@ As últimas 24 horas num relógio. A faixa de luz segue o fotoperíodo da fase a
 ![Página Fotoperíodo](docs/img/painel-fotoperiodo.png)
 
 ### Caixa d'água
-Nível da caixa ao vivo, medido pelo HC-SR04 na tampa: desenho da caixa em escala de litros com a linha de 70 L e a do aviso mínimo, volume atual, altura da água, quanto falta para encher, variação em 24 h e o gráfico das últimas 24 horas. Abaixo de 10% a irrigação fica bloqueada para proteger a bomba.
+Nível da caixa ao vivo, medido pelo RCWL-1655 acima da tampa: desenho da caixa em escala de litros com a linha de 70 L e a do aviso mínimo, volume atual, altura da água, quanto falta para encher, variação em 24 h e o gráfico das últimas 24 horas. Abaixo de 10% a irrigação fica bloqueada para proteger a bomba.
 
 ![Página Caixa d'água](docs/img/painel-caixa.png)
 
 ### Comandos
-Modo de cultivo, clima por VPD (fase, medidor do VPD atual com os pontos de ligar e desligar, estado do umidificador, faixa, trava e tempo mínimo), luz automática ou manual, liberação da porta e interruptores dos relés. Cada interruptor mostra o estado real e há quanto tempo está assim. Um comando manual no umidificador pausa o clima por VPD. Com a caixa d'água abaixo de 10%, o card da irrigação aparece como **Bloqueada**. A troca de fase fica no Fotoperíodo.
+Modo de cultivo, clima por VPD (fase, medidor do VPD atual com os pontos de ligar e desligar, estado do umidificador, faixa, trava e tempo mínimo), luz automática ou manual, liberação da porta e interruptores dos relés. Cada interruptor mostra o estado real e há quanto tempo está assim. Um comando manual no umidificador pausa o clima por VPD. Com a caixa d'água abaixo de 10%, o card da irrigação aparece como **Bloqueada**. O card **Caixa d'água · enchimento** liga e desliga o enchimento automático e ajusta os níveis mínimo e máximo. A troca de fase fica no Fotoperíodo.
 
 ![Página Comandos](docs/img/painel-comandos.png)
 
@@ -173,8 +175,8 @@ Para conectar: crie um bot no **@BotFather** e coloque o token no `config.php`. 
 | Ajuste | Para quê |
 |---|---|
 | `SOLO_MV_SECO` / `SOLO_MV_UMIDO` | Sensor de solo **capacitivo v1.2**: milivolts no ar e na água (veja "Solo - mV" no monitor serial) |
-| `AGUA_SENSOR_ATE_FUNDO_CM` | Caixa d'água: distância da face do **HC-SR04** até o fundo (35 cm com o sensor na tampa) |
-| `CAIXA_COMPRIMENTO_CM` / `CAIXA_LARGURA_CM` / `CAIXA_CAPACIDADE_L` | Medidas da caixa de paredes retas (66 × 36 × 35 cm, 70 L = 100%; 2,376 L por cm de água) |
+| `AGUA_SENSOR_ATE_FUNDO_CM` | Caixa d'água: o "sensor mede" do painel com a caixa **vazia** (zero da medição; hoje 52,5 cm). Calibre pelo sensor, não pela trena |
+| `AGUA_LITROS_POR_CM` / `CAIXA_CAPACIDADE_L` | Litros por cm de água, calibrado: coloque uma quantidade conhecida (ex.: 20 L) na caixa vazia e divida pelos cm que o "sensor mede" diminuiu (hoje 2,062 L/cm). 70 L = 100% |
 | `MARGEM_ACAO_FRACAO` / `MARGEM_URGENTE_FRACAO` | Clima por VPD: onde o umidificador liga e desliga dentro da faixa (25%) e onde age na hora (10% das bordas) |
 | `RELE_ATIVO_EM_BAIXO` | Troque para `false` se os relés ligarem invertidos |
 | `WOKWI_SIMULATION` | `0` no hardware, `1` no simulador Wokwi |
@@ -182,7 +184,9 @@ Para conectar: crie um bot no **@BotFather** e coloque o token no `config.php`. 
 **Sensores:**
 - **Solo — Capacitive Soil Moisture Sensor v1.2:** VCC em 3,3 V, GND e AOUT no **GPIO6**. A saída cai com a umidade (~2,7 V no ar, ~1,1 V na água). Enterre só até a linha branca da placa.
 - **Temperatura e umidade interna — SHT40:** é a leitura usada pelo clima por VPD. Deixe o sensor longe da saída de névoa do umidificador.
-- **Caixa d'água — HC-SR04:** na tampa, virado para a água. VCC em **5 V**, GND, TRIG no **GPIO12** e ECHO no **GPIO13** por um **divisor de tensão** (ECHO → 1 kΩ → GPIO13 → 2 kΩ → GND), porque o ECHO sai em 5 V. Mede a cada 10 s (mediana de 5 medições, com compensação de temperatura). Com a caixa cheia (70 L = 29,5 cm de água), a superfície fica a ~5,5 cm do sensor, fora da zona cega de 3 cm. **Proteção da bomba:** com a caixa abaixo de 10%, o ESP32 desliga a irrigação e recusa ligá-la (pelo painel ou pelo OLED) até reabastecer.
+- **Caixa d'água — RCWL-1655 (à prova d'água):** no modo padrão (GPIO, sem resistor de modo) funciona como o HC-SR04. VCC em **3,3 V**, GND, TRIG no **GPIO12** e ECHO no **GPIO13** **direto, sem divisor** (o ECHO sai na tensão de VCC; se alimentar em 5 V, use o divisor ECHO → 1 kΩ → GPIO13 → 2 kΩ → GND). Mede a cada 10 s (mediana de 5 medições espaçadas de 100 ms, com compensação de temperatura).
+  - **Zona cega de ~20 cm:** o sensor fica no topo de um **suporte em pirâmide acima da borda**, com as paredes abrindo para baixo (assim o som que bate nelas não volta para o sensor) e a base apoiada numa abertura do mesmo tamanho. Com a caixa vazia o sensor mede 52,5 cm; cheia (70 L = 32,9 cm de água), ~19,6 cm. Evite suportes em tubo ou pote estreito: as paredes devolvem eco e o sensor mede errado. Se mudar o suporte, esvazie a caixa e coloque o novo "sensor mede" em `AGUA_SENSOR_ATE_FUNDO_CM`.
+  - Se o sensor ficar perto demais da água, o monitor serial avisa "agua na zona cega" e o painel mostra sem leitura. **Proteção da bomba:** com a caixa abaixo de 10%, o ESP32 desliga a irrigação e recusa ligá-la (pelo painel ou pelo OLED) até reabastecer.
 
 ---
 
@@ -199,6 +203,7 @@ Roda no próprio ESP32, então continua funcionando sem internet. Você escolhe 
 
 - **Contra o liga/desliga curto:** usa a média de 1 minuto sem os extremos (picos de névoa no sensor não contam), espera a condição se manter por 30 s e respeita o tempo mínimo ligado e desligado (padrão 3 min).
 - **Segurança:** a trava de umidade e a falta de leitura do sensor desligam o umidificador na hora.
+- **Trava de umidade por fase (firmware 2.15.0):** cada fase guarda a sua, ajustável em "Faixa e travas de segurança" com a fase escolhida. A germinação começa em **90%** (faixa de VPD 0,3–0,6 kPa, ar bem úmido); muda, vegetação e floração herdaram a trava única que já estava salva (migração `014`). Ao trocar de fase, o ESP32 recebe a trava da fase nova.
 - **Só o umidificador age:** o aquecedor não participa deste controle (de dia é um relé manual; à noite tem a automação própria, abaixo). Por isso o clima consegue **baixar** o VPD, mas não subir: se o ar ficar úmido demais por conta própria, o VPD pode ficar abaixo do mínimo.
 - **Faixa estreita, mais ciclos:** numa faixa de 0,16 kPa (cerca de 5% de umidade), o umidificador liga e desliga com mais frequência para não sair dela.
 - Cada ação gera um evento `clima_leitura` com o VPD, a temperatura, a umidade e o motivo, que aparece no Relógio de eventos.
@@ -218,6 +223,37 @@ Automação separada, ligada pelo card **Aquecedor noturno** (Comandos). Também
 - Usa a faixa de VPD da fase escolhida no card do clima, mesmo com o clima do umidificador desativado, e a mesma média de 1 minuto.
 - Um comando manual no aquecedor (painel ou OLED) pausa a automação.
 - Motivos enviados em `clima_leitura` (alvo `Aquecedor`): `luz_apagou`, `alvo_noturno`, `abaixo_min`, `luz_acendeu`, `trava_temp`, `sem_sensor`.
+
+### Atualização do firmware pelo painel (OTA, firmware 2.16.0)
+
+A partir da 2.16.0, novas versões podem ser instaladas pela internet. **A primeira instalação da 2.16.0 ainda é pelo cabo USB**; as seguintes podem ser pelo painel.
+
+1. Mude `FIRMWARE_VERSAO` no `main.cpp` e compile (`pio run`).
+2. Na aba **Dispositivo** (só administradores), em **Atualizar firmware**, envie o arquivo `.pio/build/esp32-s3-devkitc-1/firmware.bin`.
+3. Toque em **Instalar** e confirme. Em alguns segundos o ESP32 busca o pedido, baixa, grava e reinicia sozinho. O OLED mostra o andamento.
+
+- **O que o servidor confere ao receber o arquivo:** que é uma imagem de aplicativo do ESP32-S3 (não o bootloader nem o `.bin` merged), que cabe na partição de 3,2 MB e que tem a marca deste projeto com a versão (`SDEMETRA_FIRMWARE_VERSAO=`). Instalar a mesma versão que já está rodando é recusado. Ficam guardados os 5 envios mais recentes.
+- **Durante a atualização:** o controle (luz, clima, relés) continua funcionando; a entrada de água fecha. O ESP32 só grava se o tamanho e o MD5 baterem; se o download falhar, descarta e segue na versão atual.
+- **Depois de reiniciar:** a versão nova só é confirmada depois da primeira resposta do servidor. Se ela travar ou reiniciar antes disso, o bootloader volta para a anterior (quando o bootloader do core tem rollback habilitado). A aba Dispositivo mostra "Firmware atualizado pelo painel", "Atualização falhou" ou "Atualização desfeita".
+- **Arquivos:** os `.bin` ficam em `hostinger/firmware_ota/`, com nome aleatório e protegidos por `.htaccess`, porque o `secrets.h` vai compilado dentro deles. O ESP32 baixa por `firmware_baixar.php`, com o token.
+- Comando `ota`, alvo `firmware`, valor `id;md5;versao`. Eventos `dispositivo`/`ota`: `ota_enviada`, `ota_pedida`, `ota_cancelada`, `ota_iniciada`, `ota_falhou:<motivo>`, `ota_instalada`, `ota_revertida`.
+
+### Enchimento automático da caixa d'água (firmware 2.14.0)
+
+O relé 7 (**Entrada de Água**, pino 35) comanda a válvula ou bomba que enche a caixa. Roda no ESP32, pelo sensor ultrassônico, mesmo sem internet. Liga e desliga pelo card **Caixa d'água · enchimento** (Comandos), onde também se ajustam os níveis:
+
+| Quando | O que faz | Padrão |
+|---|---|---|
+| A caixa chega no **mínimo** | Abre a entrada de água | 30% (21 L) |
+| A caixa chega no **máximo** | Fecha | 90% (63 L) |
+
+- **Limites:** mínimo de 5% a 85%, máximo de 20% a 95%, com pelo menos 10 pontos entre os dois. O máximo para em 95% porque, acima disso, a água entra na zona cega do sensor e a leitura some.
+- **Segurança (vale também com a entrada aberta à mão):** fecha ao chegar no máximo; fecha na hora e não abre sem leitura do sensor; se a caixa não subir **2 L a cada 10 min** com a água aberta (falta d'água, registro fechado, mangueira solta) ou se ficar aberta **60 min seguidos**, fecha e **pausa** a automação. Nesses dois casos o painel mostra o aviso e o Telegram avisa; reative pelo card depois de conferir.
+- Ao ligar o ESP32, a entrada de água começa sempre **fechada**; quem abre é a automação, com o sensor já lendo.
+- Um comando manual na entrada de água (painel ou OLED) pausa a automação, como nas outras.
+- Comando `caixa_auto`, valor `ativa;min;max` (ex.: `1;30;90`), guardado na flash (NVS `caixa`). Se o ESP32 perder a memória, o servidor reenvia a última configuração.
+- Origens dos registros do relé: `caixa_min`, `caixa_max`, `caixa_sem_leitura`, `caixa_sem_vazao`, `caixa_tempo`, `bloqueio_caixa`. Pausas: `pausa_painel`, `pausa_oled`, `trava_vazao`, `trava_tempo`.
+- **Mudança de hardware na 2.14.0:** o relé 4 passou a ligar os dois exaustores (**Circulação de Ar**) e o relé 7 deixou de ser a saída de ar. A migração `013` renomeia o histórico do relé 4; os registros antigos da saída de ar aparecem como "Saída de Ar (antiga)".
 
 ---
 
@@ -316,7 +352,7 @@ O roteiro em [`docs/verificacao-manual.md`](docs/verificacao-manual.md) diz, pá
 │   ├── config.example.php       # modelo de configuração (copie para config.php)
 │   └── sql/
 │       ├── schema.sql           # instalação nova
-│       └── migracoes/           # 002 a 012 (.up.sql automático, .down.sql manual)
+│       └── migracoes/           # 002 a 015 (.up.sql automático, .down.sql manual)
 ├── docs/
 │   ├── img/                     # imagens deste README e ícone
 │   └── verificacao-manual.md    # roteiro de testes por página
@@ -347,7 +383,7 @@ O roteiro em [`docs/verificacao-manual.md`](docs/verificacao-manual.md) diz, pá
 - `luz_duracao`: 15, 30, 60 ou 120 min.
 - `acesso`: liberar.
 - `fotoperiodo`: `HH:MM`, em passos de 15 min.
-- `clima_vpd`: `ativa;fase;min;max;travaTemp;travaUmid;minLigado;minDesligado` (fase: 0 muda, 1 vegetação, 2 floração; tempos em minutos). Exemplo: `1;2;1.20;1.60;28.0;60;3;3`. O formato antigo, sem os dois tempos, também é aceito. O `travaTemp` é mantido só por compatibilidade.
+- `clima_vpd`: `ativa;fase;min;max;travaTemp;travaUmid;minLigado;minDesligado` (fase: 0 muda, 1 vegetação, 2 floração, 3 germinação [firmware 2.15]; tempos em minutos; a trava de umidade é a da fase). Exemplo: `1;2;1.20;1.60;28.0;60;3;3`. O formato antigo, sem os dois tempos, também é aceito. O `travaTemp` é mantido só por compatibilidade.
 - `aquecedor_noturno` (alvo `aquecedor`): `1` ativa, `0` desativa.
 
 **Token do ESP32:**

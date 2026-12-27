@@ -11,7 +11,7 @@ require __DIR__ . '/api_comum.php';
 // Consultas pequenas; o painel busca na carga completa (a cada 5 min) e quando chega evento novo.
 require_login_api();
 
-const RELES_INICIO = ['Luz', 'Umidificador', 'Ventilador', 'Irrigacao', 'Entrada de Ar', 'Aquecedor', 'Saida de Ar'];
+const RELES_INICIO = ['Luz', 'Umidificador', 'Ventilador', 'Irrigacao', 'Circulacao de Ar', 'Aquecedor', 'Entrada de Agua'];
 
 try {
     $janelaHoras = 25;
