@@ -726,6 +726,30 @@ function exigir_dispositivo(): void
     }
 }
 
+// Queda da câmera registrada por camera_enviar.php: "segundos;causa;codigo;sinal;reiniciou".
+function texto_queda_camera(string $extra): array
+{
+    [$seg, $causa, $codigo, $sinal, $reiniciou] = array_pad(explode(';', $extra), 5, '');
+    $textos = [
+        'wifi' => 'Perdeu o Wi-Fi',
+        'rede' => 'Wi-Fi conectado, mas o site não respondeu (erro ' . $codigo . ')',
+        'http' => 'O site recusou as fotos (HTTP ' . $codigo . ')',
+        'captura' => 'O sensor da câmera parou de entregar imagens',
+        'energia' => 'A placa foi religada (energia, cabo, botão ou gravação)',
+        'tensao' => 'A tensão da placa caiu: confira a fonte e o cabo',
+        'travou' => 'O programa travou e o watchdog reiniciou a placa',
+        'erro' => 'Erro interno do programa reiniciou a placa',
+    ];
+    $detalhe = $textos[$causa] ?? 'Motivo não informado pela câmera';
+    if ((int) $sinal < 0) {
+        $detalhe .= ' · sinal ' . (int) $sinal . ' dBm';
+    }
+    if ($reiniciou === '1' && in_array($causa, ['wifi', 'rede', 'http', 'captura'], true)) {
+        $detalhe .= ' · voltou após reiniciar';
+    }
+    return ['Câmera ficou ' . texto_duracao((int) $seg) . ' sem transmitir', $detalhe];
+}
+
 // Atividade recente do dispositivo (Dispositivo → Atividade recente).
 function atividade_dispositivo(int $limite = 4): array
 {
@@ -751,6 +775,9 @@ function atividade_dispositivo(int $limite = 4): array
             $item['cor'] = $semLeitura ? 'atencao' : 'ok';
             $item['titulo'] = $semLeitura ? 'Sensor de solo sem leitura' : 'Sensor de solo voltou a ler';
             $item['detalhe'] = $semLeitura ? '0% em 3 leituras seguidas' : 'Leituras normais de novo';
+        } elseif ($valor === 'camera_voltou') {
+            $item['cor'] = 'atencao';
+            [$item['titulo'], $item['detalhe']] = texto_queda_camera($extra);
         } elseif ($valor === 'recuperacao') {
             // Vigia do firmware 2.8.2: Wi-Fi conectado, mas sem resposta do servidor.
             [$acao, $seg] = array_pad(explode(':', $extra, 2), 2, '0');

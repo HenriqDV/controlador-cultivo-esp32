@@ -6,7 +6,7 @@ Controla a **luz**, a **ventilação**, a **umidificação**, o **aquecimento**,
 
 ![Painel do Smart Demetra no computador e no celular](docs/img/capa.png)
 
-> **Versão 10.1** · firmware do controlador **v2.16.0** · firmware da câmera **v1.3.4** · banco com migrações automáticas até a `015`.
+> **Versão 10.1** · firmware do controlador **v2.17.0** · firmware da câmera **v1.5.0** · banco com migrações automáticas até a `015`.
 
 ## Novidades da versão 10.1
 
@@ -214,12 +214,11 @@ Para conectar: crie um bot no **@BotFather** e coloque o token no `config.php`. 
 
 | Peça | Ligação no ESP32-S3 CAM |
 |---|---|
-| Sensor de luz (LDR) | 3V3 → LDR → **GPIO 1**, com resistor de **10 kΩ** do GPIO 1 ao GND |
 | Filtro IR-cut da lente (2 fios) | Por uma ponte H **DRV8833**: **GPIO 41** → IN1, **GPIO 42** → IN2, 3V3 → EEP, 5 V → VCC, GND → GND; OUT1 e OUT2 nos fios da lente. Nunca direto nos pinos |
 | Cartão microSD (FAT32) | Conector da placa (GPIO 38, 39 e 40). Use um cartão só para a câmera |
 | Iluminador infravermelho 940 nm | Fonte própria de 12 V. Não liga no ESP32: acende sozinho no escuro |
 
-O LDR é obrigatório: sem ele, a câmera acha que é sempre noite e a imagem fica em preto e branco.
+A câmera não usa sensor de luz: o controlador informa se a luz está acesa (veja [Visão noturna](#visão-noturna)). As duas placas precisam estar no **mesmo Wi-Fi**.
 
 ---
 
@@ -234,11 +233,38 @@ Placa **ESP32-S3 CAM N16R8** com sensor **OV5640**, num projeto PlatformIO próp
 | **Cartão microSD** | Uma foto em 5 MP a cada 30 min, em `/AAAA-MM-DD/HHMM.jpg` |
 | **Espaço no cartão** | Com menos de 300 MB livres, apaga as fotos do dia mais antigo. Só mexe nos arquivos que a câmera criou |
 | **Fotos pelo painel** | O painel deixa um pedido, e a câmera o recebe na resposta do envio seguinte, lê o cartão e devolve |
-| **Visão noturna** | Um sensor de luz (LDR) move o filtro IR-cut e deixa a imagem em preto e branco no escuro |
+| **Visão noturna** | Com a luz da estufa apagada, a câmera retira o filtro IR-cut e deixa a imagem em preto e branco |
 
 - **Consumo de dados:** assistir com o ritmo rápido pode passar de 1 GB por hora.
 - **Posição da imagem:** a câmera fica montada de lado, e o painel gira a imagem 90° no sentido horário (`.eg-video`, `.eg-cheia img` e `.ft-foto img` no `app.css`). Os arquivos do cartão não são girados.
 - **Acesso:** as imagens ficam em `hostinger/camera_dados/`, criada sozinha, protegida por `.htaccess` e com nomes que dependem da `API_KEY`. Só saem com login.
+
+### Quando a transmissão cai
+
+Firmware da câmera 1.5.0. O vigia conta o tempo sem resposta do site:
+
+| Tempo | O que a câmera faz |
+|---|---|
+| 40 s | Religa o Wi-Fi |
+| 2 min 30 s | Reinicia a placa (depois de 3 reinícios sem resultado, só a cada 30 min) |
+| 3 min com o programa travado | O watchdog do chip reinicia a placa |
+
+Se o site responde com erro (HTTP 500, 401...), a câmera não reinicia: continua tentando. Ao voltar de uma parada de 30 s ou mais, o motivo aparece em **Dispositivo → Atividade recente**. A cada minuto de transmissão, o monitor serial mostra uma linha `Rede:` com o tempo de envio, o sinal e a memória livre.
+
+### Visão noturna
+
+A câmera descobre se a luz está acesa por três caminhos, nesta ordem (controlador 2.17.0 e câmera 1.4.0):
+
+| Ordem | Fonte | Quando é usada |
+|---|---|---|
+| 1 | **Rádio (ESP-NOW):** estado real do relé, direto do controlador, a cada 2 s e na hora da troca | Sempre que houver aviso nos últimos 15 s. Não depende da internet |
+| 2 | **Site:** o mesmo estado, na resposta de cada foto | Sem rádio, com estado de até 30 s |
+| 3 | **Horários** de acender e apagar, guardados na flash da câmera | Sem as duas anteriores. Precisa da hora certa (NTP) |
+
+- Os itens 1 e 2 acompanham a luz manual e a troca de fase. O item 3 segue só o timer.
+- Sem nenhuma fonte, a câmera fica no modo em que está (ao ligar, dia).
+- O ESP-NOW usa o canal do Wi-Fi: as placas precisam estar na mesma rede e no mesmo ponto de acesso. Em rede mesh, cada placa pode cair num canal, e a câmera passa a usar o site.
+- O monitor serial da câmera mostra a fonte em uso: `luz: fonte rádio (acesa)`.
 
 ---
 

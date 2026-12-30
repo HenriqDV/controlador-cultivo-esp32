@@ -42,7 +42,7 @@
 #define WOKWI_SIMULATION 0
 
 // Versão enviada ao painel (tela Dispositivo). Atualize a cada nova gravação.
-#define FIRMWARE_VERSAO "2.16.0"
+#define FIRMWARE_VERSAO "2.17.0"
 // Marca procurada pelo servidor no .bin enviado pelo painel (firmware.php): confirma que o arquivo é
 // deste projeto e qual versão ele traz. Não mude o texto antes do "=".
 const char FIRMWARE_MARCA[] = "SDEMETRA_FIRMWARE_VERSAO=" FIRMWARE_VERSAO ";";
@@ -52,6 +52,7 @@ const char FIRMWARE_MARCA[] = "SDEMETRA_FIRMWARE_VERSAO=" FIRMWARE_VERSAO ";";
 #include <DHT.h>
 #include <Adafruit_NeoPixel.h>
 #include <WiFi.h>
+#include <esp_now.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <esp_task_wdt.h>
@@ -3661,6 +3662,83 @@ void controlarLuz(const DateTime& now) {
   }
 }
 
+// ---------------- LUZ PARA A CÂMERA (ESP-NOW, firmware 2.17.0) ----------------
+// Avisa a câmera (esp32cam/) direto pelo rádio, sem passar pelo site: estado real do relé da luz e
+// horários da fase atual. É um aviso aberto (broadcast), sem parear. As duas placas precisam estar no
+// mesmo Wi-Fi. Mudou aqui, mude igual em esp32cam/src/main.cpp.
+struct __attribute__((packed)) PacoteLuz {
+  uint32_t marca;      // LUZ_RADIO_MARCA
+  uint8_t versao;      // LUZ_RADIO_VERSAO
+  uint8_t luz;         // relé da luz agora: 1 ligado, 0 desligado
+  uint16_t acendeMin;  // horário da fase atual, em minutos desde a meia-noite
+  uint16_t apagaMin;
+  uint32_t rede;       // resumo do nome do Wi-Fi: ignora outra estufa por perto, em outra rede
+};
+static_assert(sizeof(PacoteLuz) == 14, "PacoteLuz precisa ser igual nos dois firmwares");
+const uint32_t LUZ_RADIO_MARCA = 0x5A554C43;  // "CLUZ"
+const uint8_t LUZ_RADIO_VERSAO = 1;
+
+uint32_t resumoDaRede(const char* ssid) {  // FNV-1a
+  uint32_t h = 2166136261UL;
+  for (; *ssid; ssid++) h = (h ^ (uint8_t)*ssid) * 16777619UL;
+  return h;
+}
+
+const uint8_t LUZ_RADIO_DESTINO[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+const unsigned long LUZ_RADIO_INTERVALO_MS = 2000;
+const unsigned long LUZ_RADIO_REPETICAO_MS = 100;  // quando a luz troca: avisos seguidos
+const int LUZ_RADIO_REPETICOES = 4;                // broadcast não tem confirmação, então repete
+
+bool iniciarRadioLuz() {
+  esp_now_deinit();  // depois que o Wi-Fi reinicia o rádio, começa do zero
+  if (esp_now_init() != ESP_OK) return false;
+  esp_now_peer_info_t destino = {};
+  memcpy(destino.peer_addr, LUZ_RADIO_DESTINO, 6);
+  destino.channel = 0;  // o canal em uso pelo Wi-Fi
+  destino.ifidx = WIFI_IF_STA;
+  destino.encrypt = false;
+  return esp_now_add_peer(&destino) == ESP_OK;
+}
+
+void atualizarRadioLuz() {
+  static bool pronto = false;
+  static bool wifiAntes = false;
+  static bool falhou = false;
+  static int luzAvisada = -1;
+  static int repeticoes = 0;
+  static unsigned long ultimoAviso = 0;
+
+  if (wifiConectado && !wifiAntes) pronto = false;  // reconectou: o rádio pode ter sido reiniciado
+  wifiAntes = wifiConectado;
+
+  int luz = estadoReles[RELE_LUZ] ? 1 : 0;
+  if (luz != luzAvisada) {
+    luzAvisada = luz;
+    repeticoes = LUZ_RADIO_REPETICOES;
+  }
+  if (millis() - ultimoAviso < (repeticoes > 0 ? LUZ_RADIO_REPETICAO_MS : LUZ_RADIO_INTERVALO_MS)) return;
+  ultimoAviso = millis();
+  if (repeticoes > 0) repeticoes--;
+
+  if (!pronto) pronto = iniciarRadioLuz();
+  if (pronto) {
+    int inicio, fim;
+    janelaLuzAtual(inicio, fim);
+    PacoteLuz p = {};
+    p.marca = LUZ_RADIO_MARCA;
+    p.versao = LUZ_RADIO_VERSAO;
+    p.luz = (uint8_t)luz;
+    p.acendeMin = (uint16_t)inicio;
+    p.apagaMin = (uint16_t)fim;
+    p.rede = resumoDaRede(cfgSsid.c_str());
+    pronto = esp_now_send(LUZ_RADIO_DESTINO, (const uint8_t*)&p, sizeof(p)) == ESP_OK;
+  }
+  if (falhou == pronto) {  // avisa só quando muda
+    falhou = !pronto;
+    Serial.println(falhou ? "Camera: falha no aviso da luz por radio" : "Camera: aviso da luz por radio ok");
+  }
+}
+
 // Tempo até a luz trocar de estado ("HHhMMm"), tratando a virada da meia-noite.
 String tempoRestante(const DateTime& now) {
   int minutosAgora = now.hour() * 60 + now.minute();
@@ -3992,6 +4070,7 @@ void loop() {
   DateTime now = obterAgora(); // uma única leitura de "agora" para o resto do ciclo
 
   controlarLuz(now);   // aplica fotoperíodo/override no relé de luz
+  atualizarRadioLuz(); // avisa a câmera pelo rádio (ESP-NOW)
   atualizarClima();    // umidificador pelo VPD da fase escolhida + aquecedor noturno
   renderizarOLED(now);  // só efetivamente desenha se atualizarOLED == true
 }

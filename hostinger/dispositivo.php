@@ -14,7 +14,7 @@ garantir_schema_v2();
 
 function estado_dispositivo(): array
 {
-    return ['ok' => true, 'admin' => auth_eh_admin(), 'token' => dispositivo_token_info(), 'atividade' => atividade_dispositivo(4)];
+    return ['ok' => true, 'admin' => auth_eh_admin(), 'token' => dispositivo_token_info(), 'atividade' => atividade_dispositivo(10)];
 }
 
 $usuario = (string) ($_SESSION['usuario'] ?? 'painel');
